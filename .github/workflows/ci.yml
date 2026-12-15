@@ -1,0 +1,105 @@
+name: Cross-Platform CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        python-version: ["3.12", "3.13", "3.14"]
+
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Verify Python runtime, SQLite FTS5, and fts5vocab
+        shell: bash
+        run: |
+          python -B -c "
+          import sqlite3, sys
+          from owlog.index import assert_fts5
+          assert sys.version_info >= (3, 12), sys.version_info
+          conn = sqlite3.connect(':memory:')
+          try:
+              assert_fts5(conn)
+          finally:
+              conn.close()
+          print('Python:', sys.version.split()[0], 'SQLite:', sqlite3.sqlite_version, 'FTS5+fts5vocab: OK')
+          "
+
+      - name: Verify CLI startup with isolated temporary home
+        shell: bash
+        run: |
+          python -B -m owlog --help > /dev/null
+          python -B -m owlog --home "${RUNNER_TEMP}/owlog-startup-home" status
+
+      - name: Smoke-test native macOS launcher
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SMOKE_HOME="${RUNNER_TEMP}/owlog-smoke-macos-home"
+          SMOKE_PROJ="${RUNNER_TEMP}/owlog smoke macos"
+          rm -rf "${SMOKE_HOME}" "${SMOKE_PROJ}"
+          mkdir -p "${SMOKE_PROJ}"
+          ./bin/owlog --home "${SMOKE_HOME}" init --path "${SMOKE_PROJ}"
+          ./bin/owlog --home "${SMOKE_HOME}" remember --project --path "${SMOKE_PROJ}" --type fact --title "CI Smoke" "macOS launcher check!"
+          ./bin/owlog --home "${SMOKE_HOME}" recall --path "${SMOKE_PROJ}" "launcher check"
+          ./bin/owlog --home "${SMOKE_HOME}" status --rebuild --path "${SMOKE_PROJ}"
+
+      - name: Smoke-test native Windows CMD and PowerShell launchers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $SmokeHome = Join-Path $env:RUNNER_TEMP "owlog-smoke-win-home"
+          $SmokeProj = Join-Path $env:RUNNER_TEMP "owlog smoke win"
+          if (Test-Path $SmokeHome) { Remove-Item -Recurse -Force $SmokeHome }
+          if (Test-Path $SmokeProj) { Remove-Item -Recurse -Force $SmokeProj }
+          New-Item -ItemType Directory -Force -Path $SmokeProj | Out-Null
+
+          cmd.exe /d /c ".\bin\owlog.cmd" --home "$SmokeHome" init --path "$SmokeProj"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          cmd.exe /d /c ".\bin\owlog.cmd" --home "$SmokeHome" remember --project --path "$SmokeProj" --type fact --title "CI Smoke!" "Windows CMD launcher check!"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\bin\owlog.ps1" --home "$SmokeHome" recall --path "$SmokeProj" "launcher check"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\bin\owlog.ps1" --home "$SmokeHome" status --rebuild --path "$SmokeProj"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run complete test suite
+        shell: bash
+        env:
+          OWLOG_HOME: ${{ runner.temp }}/owlog-ci-unused-default
+        run: |
+          python -B -m unittest discover -s tests -v

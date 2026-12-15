@@ -1,0 +1,174 @@
+"""Path confinement, symlink refusal, and crude credential checks.
+
+Pattern checks miss many secrets. Filesystem modes do not stop the same
+user account: any process that can write ~/.owlog can append the audit log
+and forge a record. Phase 1 does not execute text stored in memory.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+from owlog.errors import Exit, OwlogError
+from owlog.platform_compat import (
+    has_windows_unsafe_component,
+    is_link_or_reparse,
+    path_is_within_or_equal,
+    same_canonical_path,
+    set_path_mode,
+    validate_absolute_root_path,
+)
+
+PROJECT_ID_RE = re.compile(r"^path-[0-9a-f]{16}$")
+RECORD_ID_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$")
+
+_PEM = "-----BEGIN "
+_AWS = re.compile(r"AKIA[0-9A-Z]{16}")
+_GITHUB = re.compile(r"(?:ghp_|github_pat_)[A-Za-z0-9_]+")
+_SLACK = re.compile(r"xox[bpas]-[A-Za-z0-9-]+")
+_ASSIGNED = re.compile(
+    r"(?i)(?:api[_-]?key|secret|password|token)\s*[:=]\s*\S{8,}"
+)
+
+SECRET_MESSAGE = (
+    "Refused: the text looks like a credential. "
+    "Pattern matching does not catch every secret. Nothing was stored."
+)
+
+MAX_BODY_CHARS = 100_000
+MAX_TITLE_CHARS = 200
+MAX_QUERY_CHARS = 500
+
+
+def looks_like_credential(*parts: str) -> bool:
+    """Return True when any part matches the crude patterns. Never return the match."""
+    for part in parts:
+        if not part:
+            continue
+        if _PEM in part or _AWS.search(part) or _GITHUB.search(part):
+            return True
+        if _SLACK.search(part) or _ASSIGNED.search(part):
+            return True
+    return False
+
+
+def require_project_id(value: str) -> str:
+    if not PROJECT_ID_RE.fullmatch(value):
+        raise OwlogError(Exit.PATH, "Invalid project id.")
+    return value
+
+
+def require_record_id(value: str) -> str:
+    if not RECORD_ID_RE.fullmatch(value):
+        raise OwlogError(Exit.PATH, "Invalid memory id.")
+    return value
+
+
+def default_home() -> Path:
+    path = Path("~/.owlog").expanduser()
+    if is_link_or_reparse(path):
+        raise OwlogError(Exit.PATH, "OWLOG_HOME must not be a symlink.")
+    return path.resolve(strict=False)
+
+
+def resolve_home(raw: str | None) -> Path:
+    raw_text = raw if raw else os.environ.get("OWLOG_HOME", "~/.owlog")
+    path = Path(raw_text).expanduser()
+    if path.is_absolute():
+        problem = validate_absolute_root_path(path)
+        if problem is not None:
+            raise OwlogError(Exit.PATH, problem)
+    elif raw_text:
+        problem = validate_absolute_root_path(raw_text) if (":" in raw_text or raw_text.startswith(("\\\\", "//"))) else None
+        if problem is not None:
+            raise OwlogError(Exit.PATH, problem)
+    if is_link_or_reparse(path):
+        raise OwlogError(Exit.PATH, "OWLOG_HOME must not be a symlink.")
+    resolved = path.resolve(strict=False)
+    problem = validate_absolute_root_path(resolved)
+    if problem is not None:
+        raise OwlogError(Exit.PATH, problem)
+    return resolved
+
+
+def resolve_directory(raw: Path) -> tuple[Path, bool]:
+    """Return the resolved directory and whether the requested path was a symlink/reparse point."""
+    raw_text = os.fspath(raw)
+    if raw.is_absolute() or raw_text.startswith(("\\\\", "//")) or (len(raw_text) >= 2 and raw_text[1] == ":"):
+        problem = validate_absolute_root_path(raw_text)
+        if problem is not None:
+            raise OwlogError(Exit.PATH, problem)
+    if not raw.exists():
+        raise OwlogError(Exit.PATH, "Directory does not exist.")
+    requested_symlink = is_link_or_reparse(raw)
+    resolved = raw.resolve(strict=True)
+    if not resolved.is_dir():
+        raise OwlogError(Exit.PATH, "Path is not a directory.")
+    problem = validate_absolute_root_path(resolved)
+    if problem is not None:
+        raise OwlogError(Exit.PATH, problem)
+    if resolved == Path(resolved.anchor):
+        raise OwlogError(Exit.PATH, "Refusing the filesystem root.")
+    return resolved, requested_symlink
+
+
+def refuse_overlapping_home(project: Path, home: Path) -> None:
+    if (
+        project == home
+        or home.is_relative_to(project)
+        or project.is_relative_to(home)
+        or path_is_within_or_equal(project, home)
+        or path_is_within_or_equal(home, project)
+    ):
+        raise OwlogError(
+            Exit.PATH,
+            "The project directory must not contain or sit inside OWLOG_HOME.",
+        )
+
+
+def ensure_dir(path: Path) -> None:
+    if is_link_or_reparse(path):
+        raise OwlogError(Exit.PATH, "Refusing a symlink directory.")
+    path.mkdir(parents=True, exist_ok=True)
+    if is_link_or_reparse(path) or not path.is_dir():
+        raise OwlogError(Exit.PATH, "Refusing a symlink directory.")
+    set_path_mode(path, 0o700)
+
+
+def refuse_symlinks_under_home(home: Path, target: Path) -> None:
+    """Reject a symlink/junction/reparse point at target or any component between home and target.
+
+    Parents of home are not inspected. On macOS /tmp is a symlink, and a
+    temporary home is allowed to live under it.
+    """
+    if is_link_or_reparse(home):
+        raise OwlogError(Exit.PATH, "OWLOG_HOME must not be a symlink.")
+    try:
+        target.relative_to(home)
+    except ValueError as exc:
+        raise OwlogError(Exit.PATH, "Refusing a path outside OWLOG_HOME.") from exc
+    if not path_is_within_or_equal(target, home):
+        raise OwlogError(Exit.PATH, "Refusing a path outside OWLOG_HOME.")
+    current = target
+    while current != home:
+        if is_link_or_reparse(current):
+            raise OwlogError(Exit.PATH, "Refusing a symlink inside OWLOG_HOME.")
+        parent = current.parent
+        if parent == current:
+            raise OwlogError(Exit.PATH, "Refusing a path outside OWLOG_HOME.")
+        current = parent
+
+
+def safe_child(root: Path, name: str) -> Path:
+    """Join a single filename that cannot escape root or use unsafe Windows device/ADS names."""
+    if name != Path(name).name or has_windows_unsafe_component(name):
+        raise OwlogError(Exit.PATH, "Refusing a path that leaves the memory directory.")
+    candidate = root / name
+    if is_link_or_reparse(candidate):
+        raise OwlogError(Exit.PATH, "Refusing a symlink inside the memory directory.")
+    resolved = candidate.resolve(strict=False)
+    if not same_canonical_path(resolved.parent, root.resolve()):
+        raise OwlogError(Exit.PATH, "Refusing a path that leaves the memory directory.")
+    return candidate

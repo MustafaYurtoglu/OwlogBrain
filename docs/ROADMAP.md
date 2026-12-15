@@ -1,0 +1,214 @@
+# Roadmap
+
+Phase 8.1 is a local commit. Phase 9 changes are ready for review. The Grok hook file is gitignored.
+Date: 2026-12-06. Status updated 2026-12-14.
+
+The research sequence is [docs/research/10-roadmap.md](research/10-roadmap.md). This file is the one to follow. Phase 1 is smaller than that note: four commands, no skill install, no private `git init`, rebuild via `status --rebuild`.
+
+Nothing below requires Docker, a paid API, Obsidian, or a desktop app.
+
+## Phase 0 — Research and validation
+
+Done, as documents only.
+
+- Survey and the first architecture choice: `docs/research/00` through `11`.
+- Validation, environment audit, and development-skill decision: `docs/research/12` through `14`.
+- Stack, storage, and security: ADR-001, ADR-002, ADR-003.
+- Phase 1 contract and the benchmark plan.
+
+Acceptance: a reviewer can see which claims were re-checked, which metrics are `unobservable`, and the exact tests Phase 1 must pass.
+
+No application code in this phase.
+
+## Phase 1 — Memory CLI
+
+Implemented. Contract: [specifications/phase-1-mvp.md](specifications/phase-1-mvp.md). Checkpoint: [checkpoints/2026-12-05-phase-1.md](checkpoints/2026-12-05-phase-1.md).
+
+- Python 3.11+ standard library, tested on the installed 3.14.6.
+- `owlog init`, `owlog remember`, `owlog recall`, `owlog status`, including `status --rebuild`.
+- Markdown under the owlog home, SQLite FTS5 as a cache.
+- One path id per directory. The same Git origin is reported and is not merged unless `init --share-with` confirms it.
+- Project recall stays inside the project unless `--include-global` asks for global preferences.
+- Stub region only with `--render-stub`. Unmarked `AGENTS.md` and `CLAUDE.md` are not edited.
+- No `--allow-secret`. Credential-like text is refused and not logged.
+
+Acceptance: `python3 -m unittest discover -s tests` passed on this Mac with no package install.
+
+## Phase 1.1 — Review, real use, optional Obsidian
+
+Implemented. Checkpoint: [checkpoints/2026-12-05-phase-1.1.md](checkpoints/2026-12-05-phase-1.1.md). Guide: [guides/obsidian-setup.md](guides/obsidian-setup.md).
+
+- Reviewed the Phase 1 code and fixed confirmed symlink, create, and supersede defects.
+- Registered this repository as the first real project. No global preferences were stored.
+- Obsidian 1.15.1 is installed. It is not required. The vault, if opened by hand, is only this project's `memory/` directory.
+- Manual edits stay outside the trust model. A changed body fails the hash check and drops out of recall.
+
+## Phase 1.2 — Lightweight retrieval
+
+Implemented. Checkpoint: [checkpoints/2026-12-05-phase-1.2.md](checkpoints/2026-12-05-phase-1.2.md).
+
+- Default `recall` drops function words, keeps numbers, and ranks notes that cover the remaining words.
+- `--strict` preserves the Phase 1 AND query.
+- No new package, embedding model, vector index, or tokenizer change. Existing Markdown is still the source of truth.
+
+## Phase 2 — Cross-agent integration
+
+Implemented. Contract: [specifications/phase-2-agent-integration.md](specifications/phase-2-agent-integration.md). Guide: [guides/agent-integration.md](guides/agent-integration.md). Checkpoint: [checkpoints/2026-12-05-phase-2.md](checkpoints/2026-12-05-phase-2.md).
+
+- `owlog agents` detects Codex CLI, Claude Code, and Grok without executing them.
+- The same short region is written only to project-root `AGENTS.md` and `CLAUDE.md`, and only after preview or an explicit apply.
+- Recall and remember are unchanged. The region does not load the vault at session start.
+- No hooks, skills, MCP servers, or global agent configuration.
+
+The older plan for this number was an agent benchmark. That work was not done. Tasks T1–T8 in [specifications/benchmark-plan.md](specifications/benchmark-plan.md) remain unrun. They are not the next phase.
+
+## Deferred — Agent benchmark
+
+Not scheduled by Phase 2.
+
+- Fixture repository, tasks T1–T8 from [specifications/benchmark-plan.md](specifications/benchmark-plan.md).
+- Five repeats, median and range.
+- Provider tokens stay `unobservable` unless the pinned agent prints them.
+- Gate: T3, T5, and T6. If quality does not change and no observable read or token count falls, do not start MCP or embeddings.
+
+## Phase 3 — Context optimization
+
+Implemented. Contract: [specifications/phase-3-context-optimization.md](specifications/phase-3-context-optimization.md). Guide: [guides/context-optimization.md](guides/context-optimization.md). Checkpoint: [checkpoints/2026-12-05-phase-3.md](checkpoints/2026-12-05-phase-3.md).
+
+- Task profiles bound Owlog output only. No profile keeps the 3,200-character recall budget.
+- `context plan` does not search. `inspect` lists bounded project files. `stats` records unobservable provider tokens as unobservable.
+- Agent memory is `--source agent` and stays out of default recall.
+- The managed region is shorter. Both instruction files still get the same text.
+- No embeddings, no skill install, no paid agent session.
+
+## Phase 4 — Skill discovery
+
+Implemented and committed locally. Contract: [specifications/phase-4-skill-discovery.md](specifications/phase-4-skill-discovery.md). Guide: [guides/skill-discovery.md](guides/skill-discovery.md). Checkpoint: [checkpoints/2026-12-06-phase-4.md](checkpoints/2026-12-06-phase-4.md).
+
+Report only. `owlog skills suggest` detects a project stack and can search public GitHub metadata when `--online` is set. It does not install a skill. The local commit is `1cc5b6cbd20f9399bf4abb52b78f8cb77febe869`. The earlier roadmap called a skill report "Phase 3". That work was not built then. It is this phase.
+
+## Phase 5 — Secure skill installation
+
+Included in the Phase 5 local commit. Contract: [specifications/phase-5-skill-installation.md](specifications/phase-5-skill-installation.md). Guide: [guides/skill-installation.md](guides/skill-installation.md). Checkpoint: [checkpoints/2026-12-06-phase-5.md](checkpoints/2026-12-06-phase-5.md).
+
+`owlog skills quarantine`, `preview`, `approve`, `install`, `list`, `verify`, `rollback`, and `remove` are separate commands. Approve requires `--decision explicit` and an explicit agent. A discovery row, a preview, and the word "yes" are not approval. No third-party skill was installed. One real candidate was quarantined and previewed, then left unapproved.
+
+## Phase 6 — Automatic checkpoints and session continuity
+
+Included in the Phase 6 local commit. Contract: [specifications/phase-6-checkpoints.md](specifications/phase-6-checkpoints.md). Usage: [guides/checkpoint-usage.md](guides/checkpoint-usage.md). Handoff: [guides/agent-handoff.md](guides/agent-handoff.md).
+
+`owlog checkpoint save`, `latest`, `list`, and `handoff` are on-demand commands. They do not store a transcript and they do not start a background process. Phase 6 did not install a hook. Phase 6.1 adds an optional project hook and leaves it unapplied in this repository. MCP remains Phase 7.
+
+## Phase 6.1 — Checkpoint automation
+
+Included in the Phase 6.1 local commit. Contract: [specifications/phase-6.1-lifecycle.md](specifications/phase-6.1-lifecycle.md). Guide: [guides/lifecycle-hooks.md](guides/lifecycle-hooks.md). Checkpoint: [checkpoints/2026-12-06-phase-6.1.md](checkpoints/2026-12-06-phase-6.1.md).
+
+Project-local hook preview, apply, and remove exist for Codex CLI, Claude Code, and Grok. Apply requires `--decision explicit`. The Phase 6.1 commit did not write a hook file. The user later applied the Grok file by hand. That file is gitignored because it contains an absolute path. Codex Desktop is not configured. A hook does not call `checkpoint save` and does not replace the semantic checkpoint. Grok session start returns a manual handoff command, not model context. The instruction reminder to run `checkpoint save` is not automatic checkpointing.
+
+## Phase 7 — MCP dry-run
+
+Committed as `88d3ca8a4d8a2666d977c255f084e5fe1f467bff`. Contract: [specifications/phase-7-mcp.md](specifications/phase-7-mcp.md). Guide: [guides/mcp-usage.md](guides/mcp-usage.md).
+
+- Read the official registry `/v0.1` API. Do not start servers during search.
+- `owlog mcp suggest`, `inspect`, `status`, and `diff` are report-only. Offline is the default.
+- `owlog mcp diff` prints a proposed config and writes nothing. There is no apply command.
+- Owlog's own server, four tools at most (`recall`, `remember`, `supersede`, `status`), still waits on a new ADR. Phase 7 did not build it.
+
+## Phase 8 — Local benchmarks
+
+Local checkpoint `fb0c4ac8cbec86dbc84d5453bfa8a3075fc570c9`. [Contract](specifications/phase-8-benchmarks.md) · [Guide](guides/benchmark-usage.md) · [Baseline results](benchmarks/2026-12-09-phase-8-results.md) · [Phase 8.1 audit](benchmarks/2026-12-09-phase-8.1-audit.md)
+
+- `owlog benchmark run` measures synthetic projects. It does not start an agent.
+- T1–T8 stay unrun. Their definitions were not replaced.
+- Character counts are estimates. Provider tokens were not measured.
+- The manual A/B plan is written and was not executed.
+
+## Phase 9 — Intelligent memory and context optimization
+
+Added bounded lexical fallback, exact identifier checks, shorter managed instructions, and compact checkpoint and help modes. The original Phase 8 suite and independent multilingual cases were measured on the same harness. [Phase 9 results](benchmarks/2026-12-09-phase-9-results.md)
+
+Phase 9.1 measured a local semantic retrieval pilot. SQLite FTS5 remains the default. Production embeddings are deferred. [Phase 9.1 results](benchmarks/2026-12-09-phase-9.1-semantic-pilot.md)
+
+## Phase 10 — Cross-agent integration
+
+Committed as `693c5c15cac6aff204208afc5e35969545299b11`. Added read-only enrollment preview, compact recipient handoffs, and safer installation rollback. [Phase 10 results](benchmarks/2026-12-09-phase-10-integration.md)
+
+## Remaining order
+
+| Phase | Work and gate |
+| --- | --- |
+| 10.3 | Repository Discovery, committed locally as `a75e899028f21d10b42015555d7bbcc8eb2b5361`. [Phase 10.3 report](benchmarks/2026-12-09-phase-10.3-repository-discovery.md) |
+| 10.4 | Unified Discovery, committed locally as `7c79e46a13a8166587d4658462f11aa63e99ed06`. Route task needs to existing discovery engines under one shared budget. [Guide](guides/unified-discovery.md) · [Results](benchmarks/2026-12-09-phase-10.4-unified-discovery.md) |
+| 10.1A | an external multi-package pilot project read-only preflight completed. (private pilot preflight omitted from public repo) |
+| 10.1B | Assisted an external multi-package pilot project cross-agent pilot completed (Codex A → Opus 5.5 / Gemini 4 Neon B) in an isolated worktree; desktop WebGL context-loss regression test passed, no-Owlog control not run. (private pilot handoff omitted from public repo) |
+| 10.1C | Pilot Hardening, committed locally as `785553052557b5178dbc70ca98fece4de1486928` (204 passing tests on Python 3.12, 3.13, 3.14). Automatic verified custom-home resolution, single-command `resume`, read-only `readiness`, and multi-package Yandex/Phaser/Playwright detection. [Phase 10.1C report](benchmarks/2026-12-10-phase-10.1C-pilot-hardening.md) |
+| 10.1D | Automatic Recovery Validation, **closed**. Independent fresh-session Gemini 4 Neon test recovered custom home via `project-pointer` with 0 manual corrections, 8/8 fact groups, accurate staleness explanation, and 2 Owlog calls (7,750 chars). [Phase 10.1D report](benchmarks/2026-12-10-phase-10.1D-automatic-recovery.md) |
+| 10.2A | Efficiency Benchmark Preparation, approved. Controlled Arm A (no Owlog) vs Arm B (with Owlog) protocol on Gemini 4 Neon Medium, Antigravity `transcript_full.jsonl` telemetry verification, 3 tasks with frozen rubrics, and 6 independent prompts. [Phase 10.2A spec](specifications/phase-10.2A-efficiency-benchmark.md) |
+| 10.2B | Benchmark Fixture Preparation, completed. Six isolated workspaces built under `<bench-root>/owlog-bench-10.2` with verified 26/26 paired source hash parity, isolated Arm B homes, read-only transcript metrics extractor, and frozen execution protocol. [Phase 10.2B protocol](benchmarks/2026-12-10-phase-10.2B-fixture-preparation.md) |
+| 10.2C / 10.2D | Controlled efficiency benchmark executed (`A1 → B1 → B2 → A2 → A3 → B3`, all on Gemini 4 Neon High) and evaluated with turn-scoped extraction (`--max-turns`). Quality tied `48/48`; Task 1 saved `-17.3%` total input / `-32.4%` output, while B2 (`0%` adoption) and B3 (late call + 0-hit recall + 0 `discover` calls) left aggregate total input at `+2.0%`. [Phase 10.2D results](benchmarks/2026-12-10-phase-10.2D-efficiency-results.md) |
+| 10.2E | Targeted Agent Adoption & Context Efficiency Optimization, approved (`217/217` tests on Python 3.12.8, 3.13.1, 3.14.6). Updated managed stub to 644 chars with task-aware early routing, added zero-hit `observed_matches` recall hint without promoting trust, trimmed duplicate `resume`/`discover` metadata, and enriched offline local capability inventory. [Phase 10.2E report](benchmarks/2026-12-10-phase-10.2E-adoption-optimization.md) |
+| 10.2F | Optimized Benchmark executed and audited (`A1 → B1 → B2 → A2 → A3 → B3 → B4 → A4`, all on Gemini 4 Neon High, frozen source unchanged). Passed adoption (`3/3` Step 1 on `B1–B3`), abstention (`0` Owlog calls on `B4`), `0` manual interventions, and quality parity (`58/58` vs. `58/58`). Missed `>= 20%` efficiency targets: unadjusted `T1–T4` total input `-13.21%` and tool calls `-3.74%`; sensitivity excluding `A1/B1` (due to A1's initial wrong-workspace deviation) `+5.83%` total input and `+2.60%` tool calls (`T2+T3` `+1.23%` input / `+1.43%` tools). [Phase 10.2F prep](benchmarks/2026-12-10-phase-10.2F-benchmark-preparation.md) · [Phase 10.2F results](benchmarks/2026-12-11-phase-10.2F-efficiency-results.md) |
+| 10.2G | Implemented and verified (`227/227` tests sequentially on Python 3.12.8, 3.13.1, 3.14.6). Added `owlog/evidence.py`, multi-intent `discover` with concrete workspace inventory/readiness gaps/skill paths/`inspect_first` (`<= 1,750`-char `quick` cap), `recall` verified `verify_first`/stale/unverified pointers, optional `--file` metadata on `remember`, improved 5+ token multi-term ranking, and zero-growth `644`-char managed stub pointer-first cue. Synthetic + unseen holdout precision: `16` useful / `0` irrelevant pointers; live provider-token savings remain unmeasured pending Phase 10.2H. [Phase 10.2G report](benchmarks/2026-12-11-phase-10.2G-evidence-optimization.md) |
+| 10.2H | **Completed and audited** (`12/12` sessions on `beaconops-bench-10.2H`, frozen production SHA-256 `b4e73bf6...` intact). Passed routing (`5/5` = `100%`), `T4` abstention (`0` Owlog calls), `0` manual interventions, quality parity (`110/110` vs. `110/110`), and `T2`/`T3` peripheral-read reduction (`-50.0%` exact all / `-46.7%` raw & `-54.8%` eq.-weighted clean same-model). Clean same-model `T2-R2` recall achieved `-27.20%` input, `-24.39%` tools, `-75.00%` peripheral reads; overall same-model sensitivity (excluding `A1-R1`/`A2-R1` `xhigh` deviations) missed `>= 20%` aggregate input (`+1.17%` raw / `-3.93%` eq.) and tool (`-10.94%` raw / `-13.71%` eq.) targets due to `discover` `1,750`-char readiness trimming, scoped-npm false stale refs, and `B1-R1` checkpoint flag retry overhead. [Phase 10.2H prep](benchmarks/2026-12-11-phase-10.2H-benchmark-preparation.md) · [Phase 10.2H final results](benchmarks/2026-12-14-phase-10.2H-final-results.md) |
+| 10.2I | **Completed and verified** (`237/237` tests sequentially on Python 3.12.8, 3.13.1, 3.14.6; no new live-agent benchmark). Fixed scoped-npm (`@scope/pkg`) & uppercase slash-enum false stale refs, prioritized `discover` `readiness_gaps`/`tooling`/`workspace_packages`/explicit constraints within `1,750` chars, added `checkpoint save` `--current-task`/`--next-action` aliases & concise argument-error hints, improved hyphenated-compound & `signing`/`signature` recall robustness, kept `644`-char `STUB` (`+constraints`), and fixed benchmark extractor dotfile/exact-root matching. [Phase 10.2I final optimization](benchmarks/2026-12-14-phase-10.2I-final-optimization.md) |
+| 10.5 | **Cross-Platform Foundation (macOS & Windows First-Class)** *(in progress, strictly before Phase 11)*. Subphases: **10.5.1** Cross-Platform Audit (complete), **10.5.2** Core Abstraction (complete, `247/247` tests), **10.5.3** Security, Git & Deadlines (complete, `256/256` tests), **10.5.4** Launchers, Hooks, Readiness, Agent Detection & OneDrive Notice (complete on macOS, `265/265` tests), **10.5.5** Cross-Platform Testing, Security Hardening & Pinned CI Workflow (complete on macOS, `268 passed / 10 Windows-only skipped`), **10.5.6** Native macOS & Windows Real-Device + CI Validation (next, after pre-push publication audit). Linux compatibility is desirable/best-effort, not a mandatory release gate. See detailed scope below. |
+| Release Gate | **Pre-Push Public GitHub Publication Audit (`MustafaYurtoglu/OwlogBrain`)** *(mandatory before configuring remote or first push)*. Owlog Brain is intended to become a publicly available portfolio-quality software project. Before any remote setup or push, audit the complete Git history, secrets, personal information (PII), private telemetry, local paths, third-party licensing, documentation, and benchmark claims. |
+| 11 | **Cross-Platform Desktop Application** *(scheduled after Phase 10.5; not implemented yet)*. Pre-development research and security/compatibility review of relevant UI/UX, accessibility, desktop architecture, and testing skills plus an architecture ADR; evaluate **Tauri + React + TypeScript** bundling the Python core into a minimalist macOS and Windows app requiring no terminal or manual Python, Node.js, Rust, or dev-tool installs for ordinary users. See detailed UI/UX principles below. |
+
+## Phase 10.5 — Cross-Platform Foundation (macOS & Windows First-Class)
+
+Permanent product requirement: Owlog Brain must support **macOS** and **Windows** as first-class platforms (Linux compatibility is desirable/best-effort, not a mandatory release requirement) while preserving the existing Python core and local-first architecture. Strictly **before** Phase 11 desktop development.
+
+Implementation subphases and workstreams:
+
+1. **10.5.1 Cross-platform compatibility audit (complete):** Inventoried all OS-specific code paths across `owlog/` and `bin/`. [Cross-platform audit](architecture/2026-12-14-cross-platform-audit.md)
+2. **10.5.2 Cross-platform core abstraction (complete):** Introduced `owlog/platform_compat.py` with Win32 `LockFileEx`/`UnlockFileEx` + POSIX `flock`, portable binary I/O (`O_BINARY`/`O_NOFOLLOW`, `set_fd_mode`, `read_tail_byte`), bounded atomic replacement retries (`replace_with_retry`), portable SQLite read-only URIs + FTS5 diagnostics, and portable RSS reporting. [Phase 10.5.2 report](architecture/2026-12-14-phase-10.5.2-platform-core.md)
+3. **10.5.3 Security, Git, and portable deadlines (complete):** Centralized `is_link_or_reparse()` (POSIX/Windows symlinks, NTFS junctions, reparse points), Windows path validation (reserved device names, ADS, UNC, drive-relative, trailing dots/spaces), canonical Windows project identity preserving macOS IDs, portable bounded subprocess execution, `dir_fd`-free Git fingerprinting with CWD-safe `git` discovery, and portable `deadline_guard()`. [Phase 10.5.3 report](architecture/2026-12-14-phase-10.5.3-platform-security.md)
+4. **10.5.4 Cross-platform CLI launchers, hooks, readiness, agent detection & OneDrive notice (complete on macOS; native Windows verification pending 10.5.5–10.5.6):** Added native Windows `bin/owlog.cmd` and `bin/owlog.ps1` alongside POSIX `bin/owlog`, platform-aware stub launcher checks (`644`-char macOS `STUB` preserved), Windows-safe lifecycle hook quoting and `%APPDATA%`/`%LOCALAPPDATA%` global-config denylists, Windows Python/Store-stub/browser/Playwright readiness checks (`st_nlink > 1`), platform-aware agent/desktop detection, and OneDrive cloud-sync warning. [Phase 10.5.4 report](architecture/2026-12-14-phase-10.5.4-launchers-integrations.md)
+5. **10.5.5 Cross-platform testing, security review, and automated CI workflow (complete on macOS; CI run & native Windows verification pending publication audit & 10.5.6):** Made all existing tests portable across macOS and Windows without weakening assertions, added 10 native Windows tests (`tests/test_windows_native.py`), fixed CMD env-injection, Python `>= 3.11` enforcement, case-sensitive NTFS directory collisions, Windows UTF-8 stdio, and Windows descendant process-tree cleanup, added SHA-pinned least-privilege `.github/workflows/ci.yml` (`macos-latest` + `windows-latest` × Python `3.12`/`3.13`/`3.14`), and wrote the Windows 11 validation guide ([Windows 11 guide](guides/windows-validation.md)). [Phase 10.5.5 report](architecture/2026-12-14-phase-10.5.5-cross-platform-ci.md)
+6. **10.5.6 Native macOS and Windows validation:** Run the full test suite and real-OS locking, NTFS junction/reparse-point, Git for Windows, SQLite FTS5, launcher, and Obsidian read-only vault verification natively on both macOS and Windows before declaring Windows production support complete.
+
+## Public GitHub Release Gate — Pre-Push Publication Audit
+
+Owner-confirmed permanent product decision: Owlog Brain is intended to become a publicly available portfolio-quality software project hosted at the empty public GitHub repository `MustafaYurtoglu/OwlogBrain`.
+
+Mandatory pre-push requirements (do **not** configure the remote or execute any push until passed):
+
+1. **Complete Git history audit:** Inspect all commits and reachable blobs across the full Git history, not just the working tree.
+2. **Secrets & credentials scan:** Verify zero tokens, keys, passwords, auth headers, or private config snippets.
+3. **Personal information (PII) & local paths:** Audit and remediate personal names/emails where unintended, private machine usernames, local absolute paths (e.g., `/Users/...` or private project references), and private telemetry.
+4. **Third-party licensing & attribution:** Verify dependency, fixture, and documentation licensing compatibility and repository license metadata.
+5. **Documentation & benchmark claims:** Verify that README, architecture docs, roadmap, and benchmark claims remain strictly grounded, reproducible, and honest about sample size, synthetic vs. live measurements, and platform verification boundaries.
+
+## Phase 11 — Cross-Platform Desktop Application
+
+Scheduled **after** Phase 10.5 cross-platform core parity. Not started yet.
+
+1. **Pre-desktop skill research & architecture gate:** Before writing desktop code, research and review relevant **UI/UX, accessibility, desktop architecture, and testing** skills (plus Tauri/React/TypeScript packaging and signing skills), verify their compatibility and security through Owlog's read-only/quarantine workflow, and write an architecture ADR covering process isolation, IPC boundaries, and untrusted-note rendering.
+2. **Preferred stack evaluation & packaging:** Evaluate **Tauri + React + TypeScript** as the preferred desktop candidate, integrating securely with and bundling the existing local-first Python core (no rewrite of canonical Markdown/FTS5 storage or security invariants) into native macOS and Windows packages so **ordinary end users never need to manually install Python, Node.js, Rust, or any development tools**.
+3. **Confirmed minimalist UI/UX product principles:**
+   - Powerful internals with a simple user experience — no terminal required for ordinary users.
+   - Minimal navigation and visual clutter, with progressive disclosure of advanced settings.
+   - Automatic agent detection, simple project enrollment, and clear security and permission prompts.
+   - Light and dark themes, accessible typography, and full keyboard navigation.
+   - Low startup time, low resource consumption, and consistent cross-platform behavior on macOS and Windows.
+   - Explicitly **avoid** unnecessary dashboards, decorative metrics, complex configuration screens, and technical jargon.
+
+## Later — More agent adapters
+
+Windsurf, Gemini CLI, OpenCode, Copilot, and Cursor, each after that CLI is actually installed and its instruction file is verified. Grok's project `AGENTS.md` and `CLAUDE.md` path is already covered in Phase 2. Codex Desktop is installed on this machine as ChatGPT.app (`com.openai.codex`); Phase 3 detects that bundle and does not launch it. Claude Desktop's `/Applications/Claude.app` bundle was not present. Seatbelt remains an experiment with a negative test (`~/.ssh` must not be readable), never a standing claim.
+
+## Not scheduled
+
+| Item | Why it waits |
+| --- | --- |
+| Linux-specific installers / release gating | Linux compatibility is desirable (best-effort), not a mandatory release requirement |
+| Mem0, Graphiti, Cognee, Hindsight, Neo4j, Qdrant | Heavier than the job Phase 1 is testing |
+| Vendoring Basic Memory | AGPL-3.0, wide MCP surface, auto-update |
+| Unattended skill or MCP install | Phase 5 still requires a digest-specific approval. MCP install is not built |
+| Sync of `~/.owlog` through iCloud, Dropbox, or OneDrive | Known way to corrupt SQLite |
+| Rewriting provider prompts or claiming plan-percentage savings | Owlog does not see those ledgers |
+
+## Next action
+
+Run the mandatory **Pre-Push Public GitHub Publication Audit** (`MustafaYurtoglu/OwlogBrain`: full Git history, secrets, PII, local paths, private telemetry, licensing, documentation, and benchmark claims) before configuring any remote or pushing, then execute **Phase 10.5.6** (GitHub Actions `macos-latest` + `windows-latest` CI run and real Windows 11 desktop validation), and finally proceed to **Phase 11** (pre-desktop skill research and minimalist cross-platform desktop application).

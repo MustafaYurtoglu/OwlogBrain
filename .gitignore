@@ -1,0 +1,55 @@
+# Owlog local memory pointer & enrollment backups
+.owlog/
+*.bak.owlog-*
+
+# Machine-specific agent lifecycle hooks & local agent configs
+.grok/hooks/owlog.json
+.codex/hooks.json
+.claude/settings.json
+.claude/settings.local.json
+
+# Python bytecode, build & test caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment files & local secrets
+.env
+.env.*
+!.env.example
+
+# Local SQLite databases & journals
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+
+# Downloaded model weights & local runtime downloads
+*.onnx
+*.safetensors
+*.gguf
+*.pt
+*.pth
+runtime/
+
+# Temporary benchmark outputs & private audit artifacts
+owlog-bench-*/
+*sensitive-audit*
+*.log
+
+# OS-generated files
+.DS_Store
+Thumbs.db
+desktop.ini

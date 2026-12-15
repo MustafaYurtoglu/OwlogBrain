@@ -1,0 +1,20 @@
+Owlog Brain
+Copyright 2026 Mustafa Yurtoglu
+
+This product includes software developed by Mustafa Yurtoglu
+(https://github.com/MustafaYurtoglu/OwlogBrain).
+
+Core runtime dependencies:
+- Owlog Brain's CLI and core library (`owlog/`, `bin/`) depend solely on the
+  Python standard library (Python 3.12+) and bundle zero third-party source
+  code, compiled binaries, or model weights.
+
+Optional experimental scripts:
+- `experiments/semantic-pilot-requirements.txt` pins optional third-party PyPI
+  packages (e.g., `onnxruntime`, `tokenizers`, `huggingface-hub`, `numpy`,
+  `httpx2`, `anyio`, `click`, `pyyaml`, `protobuf`, `tqdm`) used solely by the
+  deferred Phase 9.1 local semantic retrieval pilot (`experiments/semantic_pilot.py`).
+- Those packages are NOT bundled, NOT installed by default, and NOT imported by
+  the Owlog Brain CLI. If you choose to install them separately to reproduce
+  that experiment, each package remains subject to its own upstream license
+  (primarily MIT, Apache-2.0, and BSD-3-Clause).
