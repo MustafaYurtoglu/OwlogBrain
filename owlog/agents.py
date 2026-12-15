@@ -218,7 +218,11 @@ def _codex_desktop_line(app_exists, bundle_id, *, platform_name: str | None = No
     if plat != "darwin":
         return "agent codex-desktop support=unsupported app=absent executed=no reads=none"
     for raw in _CODEX_CANDIDATES:
-        path = str(Path(raw).expanduser())
+        if raw.startswith("~/"):
+            expanded = Path(raw).expanduser()
+            path = expanded.as_posix() if sys.platform != "darwin" else str(expanded)
+        else:
+            path = raw
         if not app_exists(path):
             continue
         found = bundle_id(path)

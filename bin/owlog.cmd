@@ -51,7 +51,7 @@ endlocal & exit /b 1
 
 :is_windowsapps
 rem Inspect raw environment variable via SET so CMD never re-parses metacharacters.
-set %~1 2>nul | findstr /I /C:"\Microsoft\WindowsApps\" >nul 2>&1
+set %~1 2>nul | "%SystemRoot%\System32\findstr.exe" /I /L /C:"Microsoft\WindowsApps" /C:"Microsoft/WindowsApps" >nul 2>&1
 exit /b %ERRORLEVEL%
 
 :check_override

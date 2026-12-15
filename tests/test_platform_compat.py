@@ -39,8 +39,14 @@ class PlatformImportAndResourceTests(unittest.TestCase):
             "    sys.modules[mod] = None\n"
             "import owlog.cli, owlog.lock, owlog.atomic, owlog.audit, owlog.bench, owlog.index, owlog.mcp\n"
             "from owlog.platform_compat import max_rss, max_rss_bytes\n"
-            "assert max_rss() == (None, 'unavailable')\n"
-            "assert max_rss_bytes() == 'unavailable'\n"
+            "assert max_rss(platform_name='linux') == (None, 'unavailable')\n"
+            "assert max_rss_bytes(platform_name='linux') == 'unavailable'\n"
+            "if sys.platform == 'win32':\n"
+            "    val, unit = max_rss()\n"
+            "    assert (val is None and unit == 'unavailable') or (isinstance(val, int) and val > 0 and unit == 'bytes')\n"
+            "else:\n"
+            "    assert max_rss() == (None, 'unavailable')\n"
+            "    assert max_rss_bytes() == 'unavailable'\n"
             "print('IMPORT_OK')\n"
         )
         env = os.environ.copy()
@@ -342,7 +348,9 @@ class PortableSQLiteURIsAndFTS5Tests(unittest.TestCase):
 
     def test_native_sqlite_open_reader_works_with_spaces_unicode_and_uri_special_chars(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
-            tricky = Path(raw) / "my #home?% ğüş"
+            # Windows NTFS forbids '?' in filenames; URI '?' escaping is tested above.
+            folder_name = "my #home % ğüş" if sys.platform == "win32" else "my #home?% ğüş"
+            tricky = Path(raw) / folder_name
             tricky.mkdir()
             ensure_home(tricky)
             remember(

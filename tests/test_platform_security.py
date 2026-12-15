@@ -221,9 +221,17 @@ class ProjectIdentityNormalizationTests(unittest.TestCase):
         )
 
         # macOS / POSIX project_id hash MUST remain byte-identical to str(resolved).
-        sample = Path("/Users/alice/development/OwlogBrain")
-        expected = "path-" + hashlib.sha256(str(sample).encode("utf-8")).hexdigest()[:16]
+        posix_sample = "/Users/alice/development/OwlogBrain"
+        self.assertEqual(
+            platform_compat.path_identity_key(posix_sample, is_windows=False),
+            posix_sample,
+        )
+        sample = Path(posix_sample)
+        expected_key = platform_compat.path_identity_key(sample)
+        expected = "path-" + hashlib.sha256(expected_key.encode("utf-8")).hexdigest()[:16]
         self.assertEqual(identity.path_project_id(sample), expected)
+        if not IS_WINDOWS:
+            self.assertEqual(expected_key, posix_sample)
 
 
 class PortableBoundedSubprocessAndGitFingerprintTests(unittest.TestCase):
@@ -274,7 +282,43 @@ class PortableBoundedSubprocessAndGitFingerprintTests(unittest.TestCase):
             self.assertNotIn("OPENAI_API_KEY", win_env)
             self.assertEqual(win_env["GIT_TERMINAL_PROMPT"], "0")
             self.assertEqual(win_env["GIT_OPTIONAL_LOCKS"], "0")
+            self.assertEqual(win_env["GIT_CONFIG_NOSYSTEM"], "1")
+            self.assertEqual(win_env["GIT_CONFIG_GLOBAL"], "/dev/null")
             self.assertEqual(win_env["SYSTEMROOT"], r"C:\Windows")
+
+        if not IS_WINDOWS:
+            # Homebrew-style symlinked git outside CWD is accepted and resolved;
+            # a symlink in PATH pointing back into CWD is rejected.
+            with tempfile.TemporaryDirectory() as raw:
+                base = Path(raw)
+                cellar = base / "cellar" / "bin"
+                brew_bin = base / "brew" / "bin"
+                cwd_dir = base / "cwd"
+                cellar.mkdir(parents=True)
+                brew_bin.mkdir(parents=True)
+                cwd_dir.mkdir(parents=True)
+                real_git = cellar / "git"
+                real_git.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+                os.chmod(real_git, 0o755)
+                (brew_bin / "git").symlink_to(real_git)
+                cwd_git = cwd_dir / "git"
+                cwd_git.write_text("#!/bin/sh\necho poisoned\n", encoding="utf-8")
+                os.chmod(cwd_git, 0o755)
+                poison_bin = base / "poison-bin"
+                poison_bin.mkdir()
+                (poison_bin / "git").symlink_to(cwd_git)
+
+                prev = Path.cwd()
+                try:
+                    os.chdir(cwd_dir)
+                    found_brew = platform_compat.find_git_executable(env_path=str(brew_bin))
+                    self.assertEqual(found_brew, str(real_git.resolve()))
+                    found_poison = platform_compat.find_git_executable(
+                        env_path=f"{poison_bin}{os.pathsep}{brew_bin}"
+                    )
+                    self.assertEqual(found_poison, str(real_git.resolve()))
+                finally:
+                    os.chdir(prev)
 
     def test_portable_git_probe_parity_security_race_detection_and_linked_worktree(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -283,7 +327,7 @@ class PortableBoundedSubprocessAndGitFingerprintTests(unittest.TestCase):
             git_repo(repo, None)
             (repo / "src").mkdir()
             clean_file = repo / "src" / "mod.py"
-            clean_file.write_text("def answer():\n    return 42\n", encoding="utf-8")
+            clean_file.write_text("def answer():\n    return 42\n", encoding="utf-8", newline="\n")
             subprocess.run(["git", "add", "src/mod.py"], cwd=repo, check=True, capture_output=True)
             subprocess.run(
                 ["git", "-c", "user.email=test@example.invalid", "-c", "user.name=Test", "commit", "-m", "init"],
@@ -351,6 +395,47 @@ class PortableBoundedSubprocessAndGitFingerprintTests(unittest.TestCase):
             with mock.patch("owlog.git_fingerprint.os.lstat", side_effect=racing_lstat):
                 with self.assertRaises(ValueError):
                     git_fingerprint.probe(repo, Path("src/mod.py"), portable=True)
+
+            # On Windows CPython 3.12+, fstat().st_ctime_ns (ChangeTime) can legitimately
+            # differ from lstat().st_ctime_ns (CreationTime) even when the file is untouched.
+            real_fstat = os.fstat
+
+            def win_ctime_fstat(fd):
+                st = real_fstat(fd)
+                return SimpleNamespace(
+                    st_ino=st.st_ino,
+                    st_dev=st.st_dev,
+                    st_mtime_ns=st.st_mtime_ns,
+                    st_ctime_ns=st.st_ctime_ns + 1000,
+                    st_birthtime_ns=getattr(st, "st_birthtime_ns", st.st_ctime_ns),
+                    st_size=st.st_size,
+                    st_mode=st.st_mode,
+                    st_nlink=st.st_nlink,
+                )
+
+            def win_ctime_lstat(p):
+                st = real_lstat(p)
+                return SimpleNamespace(
+                    st_ino=st.st_ino,
+                    st_dev=st.st_dev,
+                    st_mtime_ns=st.st_mtime_ns,
+                    st_ctime_ns=st.st_ctime_ns,
+                    st_birthtime_ns=getattr(st, "st_birthtime_ns", st.st_ctime_ns),
+                    st_size=st.st_size,
+                    st_mode=st.st_mode,
+                    st_nlink=st.st_nlink,
+                    st_file_attributes=getattr(st, "st_file_attributes", 0),
+                )
+
+            with (
+                mock.patch("owlog.git_fingerprint.IS_WINDOWS", True),
+                mock.patch("owlog.git_fingerprint.os.fstat", side_effect=win_ctime_fstat),
+                mock.patch("owlog.git_fingerprint.os.lstat", side_effect=win_ctime_lstat),
+            ):
+                self.assertEqual(
+                    git_fingerprint.probe(repo, Path("src/mod.py"), portable=True),
+                    b"\x00def answer():\n    return 42\n",
+                )
 
             # Cleanly handles linked Git worktree + dirty tracked/untracked/deleted state.
             wt = root / "linked-wt"

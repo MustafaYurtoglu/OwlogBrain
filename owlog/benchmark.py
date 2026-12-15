@@ -14,6 +14,7 @@ import os
 import platform
 import shutil
 import socket
+import stat
 import statistics
 import subprocess
 import sys
@@ -31,7 +32,7 @@ from owlog.discover import RawSkill, suggest as suggest_skills
 from owlog.errors import Exit, OwlogError
 from owlog.git_fingerprint import git_facts
 from owlog.identity import init_project, resolve_home_for_project
-from owlog.platform_compat import safe_git_env as _safe_git_env
+from owlog.platform_compat import is_link_or_reparse, safe_git_env as _safe_git_env
 from owlog.mcp import diff as mcp_diff
 from owlog.mcp import suggest as suggest_mcp
 from owlog.search import recall
@@ -79,9 +80,28 @@ def run(*, scales: tuple[int, ...] = SCALES, lifecycle_samples: int = 7) -> dict
             scenarios.extend(_lifecycle(root, lifecycle_samples))
         report = _envelope(scenarios, network.calls, int((time.perf_counter() - started) * 1000))
     finally:
-        shutil.rmtree(root, ignore_errors=True)
+        _rmtree_portable(root)
     report["cleanup"] = "removed" if not root.exists() else "present"
     return report
+
+
+def _rmtree_portable(path: Path) -> None:
+    if not path.exists() or is_link_or_reparse(path):
+        return
+
+    def _onexc(func, target, _exc):
+        target_path = Path(target)
+        if is_link_or_reparse(target_path):
+            return
+        try:
+            os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+            func(target)
+        except OSError:
+            pass
+
+    shutil.rmtree(path, onexc=_onexc)
+    if path.exists():
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def render(report: dict) -> str:

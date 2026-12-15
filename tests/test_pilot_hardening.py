@@ -152,13 +152,17 @@ class CustomHomeResolutionTests(unittest_case()):
             data = json.loads(pointer_file(first).read_text(encoding="utf-8"))
             data["home"] = str(symlink_home)
             pointer_file(first).write_text(json.dumps(data), encoding="utf-8")
-            resolved_home, source = resolve_home_for_project(None, first)
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("OWLOG_HOME", None)
+                resolved_home, source = resolve_home_for_project(None, first)
             self.assertEqual(source, "default")
 
             # Traversal ".." in custom home pointer is rejected.
             data["home"] = str(custom_home / ".." / custom_home.name)
             pointer_file(first).write_text(json.dumps(data), encoding="utf-8")
-            resolved_home, source = resolve_home_for_project(None, first)
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("OWLOG_HOME", None)
+                resolved_home, source = resolve_home_for_project(None, first)
             self.assertEqual(source, "default")
 
             # Missing custom home is NOT auto-created and surfaces a clear notice;

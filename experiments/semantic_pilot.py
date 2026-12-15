@@ -6,7 +6,6 @@ import argparse
 import hashlib
 import json
 import platform
-import resource
 import socket
 import statistics
 import subprocess
@@ -23,6 +22,7 @@ from owlog.benchmark import (
 from owlog.budget import fit, format_block
 from owlog.identity import init_project, load_bound_project
 from owlog.paths import project_memory
+from owlog.platform_compat import max_rss_bytes
 from owlog.search import recall
 from owlog.store import read_memory
 
@@ -366,9 +366,8 @@ def resource_probes(root: Path, encoder: Encoder) -> dict:
     return rows
 
 
-def rss() -> int:
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return peak if sys.platform == "darwin" else 1024 * peak
+def rss() -> int | str:
+    return max_rss_bytes()
 
 
 def offline_guard():

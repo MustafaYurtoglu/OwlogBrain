@@ -1,9 +1,11 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from owlog.errors import Exit
 from owlog.identity import init_project, normalize_origin, path_project_id
+from owlog.platform_compat import same_canonical_path
 from tests.helpers import git_repo, run_cli
 
 
@@ -36,8 +38,9 @@ class IdentityTests(unittest.TestCase):
             again = run_cli(home, ["init", "--path", str(project)])
             self.assertEqual(again.returncode, 0, again.stderr)
             self.assertIn(f"project_id: {expected}", again.stdout)
-            paths = (home / "projects" / expected / "project.json").read_text(encoding="utf-8")
-            self.assertEqual(paths.count(str(project.resolve())), 1)
+            reg = json.loads((home / "projects" / expected / "project.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(reg["paths"]), 1)
+            self.assertTrue(same_canonical_path(reg["paths"][0], project.resolve()))
 
     def test_same_origin_does_not_merge_until_confirmed(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

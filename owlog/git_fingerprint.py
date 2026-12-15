@@ -126,8 +126,22 @@ def _probe_portable(root: Path, path: Path) -> bytes | None:
         if is_link_or_reparse(target):
             raise ValueError("target changed to symlink or reparse point")
         post = os.lstat(target)
-        tags = lambda s: (s.st_ino, s.st_dev, s.st_mtime_ns, s.st_ctime_ns, s.st_size, s.st_mode)
-        if tags(before) != tags(after) or tags(after) != tags(post) or len(content) != before.st_size:
+        # On Windows CPython 3.12+, os.fstat().st_ctime_ns reports NTFS ChangeTime
+        # while os.lstat().st_ctime_ns preserves legacy CreationTime (st_birthtime_ns).
+        # Compare full tags within the same stat API, and cross-check all API-consistent
+        # identity/content/mode fields between fstat and lstat.
+        same_api_tags = lambda s: (s.st_ino, s.st_dev, s.st_mtime_ns, s.st_ctime_ns, s.st_size, s.st_mode)
+        cross_api_tags = lambda s: (
+            (s.st_ino, s.st_dev, s.st_mtime_ns, s.st_size, s.st_mode, getattr(s, "st_birthtime_ns", None))
+            if IS_WINDOWS
+            else same_api_tags(s)
+        )
+        if (
+            same_api_tags(before) != same_api_tags(after)
+            or same_api_tags(pre) != same_api_tags(post)
+            or cross_api_tags(after) != cross_api_tags(post)
+            or len(content) != before.st_size
+        ):
             raise ValueError("file changed during fingerprint")
         if looks_like_credential(content.decode("utf-8")):
             raise ValueError("credential-like file excluded")

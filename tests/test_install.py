@@ -157,7 +157,7 @@ class InstallTests(unittest_case()):
             with self.assertRaises(OwlogError):
                 rollback(home, project, destination=".agents/skills/py-test")
             self.assertIn("changed", target.read_text(encoding="utf-8"))
-            target.write_text(SKILL, encoding="utf-8")
+            target.write_text(SKILL, encoding="utf-8", newline="\n")
             removed = rollback(home, project, destination=".agents/skills/py-test")
             self.assertEqual(removed["action"], "rolled-back")
             self.assertFalse(target.exists())
@@ -528,7 +528,9 @@ class InstallTests(unittest_case()):
             self.assertEqual(restrictive["license_status"], "potentially-restrictive")
             self.assertFalse(restrictive["install_allowed"])
             (project / ".agents" / "skills" / "py-test").mkdir(parents=True)
-            (project / ".agents" / "skills" / "py-test" / "SKILL.md").write_text(SKILL, encoding="utf-8")
+            (project / ".agents" / "skills" / "py-test" / "SKILL.md").write_text(
+                SKILL, encoding="utf-8", newline="\n"
+            )
             report = preview(home, project, digest=restrictive["digest"])
             self.assertTrue(any("same SKILL.md bytes" in item for item in report["duplicates"]))
 

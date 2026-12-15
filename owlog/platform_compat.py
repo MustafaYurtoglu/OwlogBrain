@@ -291,8 +291,10 @@ def find_git_executable(*, is_windows: bool | None = None, env_path: str | None 
     win = IS_WINDOWS if is_windows is None else is_windows
     raw_path = os.environ.get("PATH", "") if env_path is None else env_path
     try:
-        cwd_key = path_identity_key(Path.cwd().resolve(), is_windows=win)
+        cwd_resolved: Path | None = Path.cwd().resolve()
+        cwd_key = path_identity_key(cwd_resolved, is_windows=win)
     except OSError:
+        cwd_resolved = None
         cwd_key = ""
 
     dirs: list[str] = []
@@ -317,12 +319,32 @@ def find_git_executable(*, is_windows: bool | None = None, env_path: str | None 
             seen.add(key)
             dirs.append(cleaned)
 
-    if dirs:
-        found = shutil.which("git", path=os.pathsep.join(dirs))
-        if found:
-            fp = Path(found)
-            if fp.is_absolute() and not is_link_or_reparse(fp):
-                return found
+    for directory in dirs:
+        found = shutil.which("git", path=directory)
+        if not found:
+            continue
+        fp = Path(found)
+        if not fp.is_absolute():
+            continue
+        if is_link_or_reparse(fp):
+            if win:
+                continue
+            try:
+                resolved = fp.resolve(strict=True)
+            except OSError:
+                continue
+            if not resolved.is_file() or not os.access(resolved, os.X_OK):
+                continue
+            if cwd_resolved is not None and path_is_within_or_equal(resolved, cwd_resolved, is_windows=False):
+                continue
+            return str(resolved)
+        try:
+            resolved = fp.resolve(strict=True)
+        except OSError:
+            continue
+        if cwd_resolved is not None and path_is_within_or_equal(resolved, cwd_resolved, is_windows=win):
+            continue
+        return found
 
     if win:
         win_candidates = (
@@ -343,6 +365,8 @@ def safe_git_env(*, is_windows: bool | None = None, optional_locks: bool = False
         env: dict[str, str] = {
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_PAGER": "cat",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
         }
         for key in ("PATH", "PATHEXT", "SYSTEMROOT", "COMSPEC", "USERPROFILE", "HOME", "TEMP", "TMP"):
             val = os.environ.get(key)
@@ -358,6 +382,8 @@ def safe_git_env(*, is_windows: bool | None = None, optional_locks: bool = False
             "HOME": os.environ.get("HOME", ""),
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_PAGER": "cat",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
         }
     if optional_locks:
         env["GIT_OPTIONAL_LOCKS"] = "0"

@@ -177,11 +177,22 @@ class WindowsNativeTests(unittest.TestCase):
             blocked_home = run_cli(junction_home, ["init", "--path", str(project)])
             self.assertEqual(blocked_home.returncode, Exit.PATH, blocked_home.stderr)
 
-            # Real home + junctioned project root -> refused.
+            # Real home + junctioned project root -> refused by project-root operations;
+            # junctioned .owlog directory inside a real project -> refused by init.
             junction_project = root / "junction-project"
             make_windows_junction(junction_project, project)
-            blocked_proj = run_cli(real_home, ["init", "--path", str(junction_project)])
-            self.assertEqual(blocked_proj.returncode, Exit.PATH, blocked_proj.stderr)
+            blocked_cp = run_cli(real_home, ["checkpoint", "save", "--path", str(junction_project), "--task", "no"])
+            self.assertEqual(blocked_cp.returncode, Exit.PATH, blocked_cp.stderr)
+            blocked_agents = run_cli(real_home, ["agents", "status", "--path", str(junction_project)])
+            self.assertEqual(blocked_agents.returncode, Exit.PATH, blocked_agents.stderr)
+
+            outside_pointer = root / "outside-owlog"
+            outside_pointer.mkdir()
+            project_bad_ptr = root / "project-bad-ptr"
+            project_bad_ptr.mkdir()
+            make_windows_junction(project_bad_ptr / ".owlog", outside_pointer)
+            blocked_ptr = run_cli(real_home, ["init", "--path", str(project_bad_ptr)])
+            self.assertEqual(blocked_ptr.returncode, Exit.PATH, blocked_ptr.stderr)
 
             # Real init, then replace memory dir with NTFS junction -> refused.
             self.assertEqual(run_cli(real_home, ["init", "--path", str(project)]).returncode, Exit.OK)
@@ -242,10 +253,12 @@ class WindowsNativeTests(unittest.TestCase):
             )
             (worktree / "untracked.txt").write_text("hello\r\n", encoding="utf-8")
             facts = git_fingerprint.git_facts(worktree)
-            self.assertEqual(facts["status"], "ok")
+            self.assertEqual(facts["status"], "dirty")
             self.assertEqual(facts["branch"], "wt-branch")
             self.assertNotEqual(facts["commit"], "unknown")
-            self.assertTrue(facts["dirty"])
+            self.assertNotEqual(facts["dirty_fingerprint"], "unknown")
+            self.assertEqual(facts["changes"]["coverage"], "complete")
+            self.assertNotEqual(facts["changes"]["untracked"], "none")
 
     def test_bounded_command_timeout_terminates_descendant_tree(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

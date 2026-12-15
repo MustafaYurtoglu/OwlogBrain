@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 
 OWLOG_ROOT = Path(__file__).resolve().parents[1]
-OWLOG_BIN = OWLOG_ROOT / "bin" / "owlog"
+OWLOG_BIN = OWLOG_ROOT / "bin" / ("owlog.cmd" if sys.platform == "win32" else "owlog")
 FORBIDDEN_NAMES = frozenset({"owlogbrain", "owlog-bench-10.2"})
 
 AGENTS_MD = """# Ledger Platform Workspace Instructions
@@ -1359,9 +1359,24 @@ def _owlog_timed(
     env.pop("OWLOG_HOME", None)
     env.pop("OWLOG_BENCH", None)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    cmd = [str(OWLOG_BIN), *(args if no_home else ["--home", str(home), *args])]
+    if sys.platform == "win32":
+        prev_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{OWLOG_ROOT}{os.pathsep}{prev_pp}" if prev_pp else str(OWLOG_ROOT)
+        prefix = [sys.executable, "-B", "-m", "owlog"]
+    else:
+        prefix = [str(OWLOG_BIN)]
+    cmd = [*prefix, *(args if no_home else ["--home", str(home), *args])]
     started = time.perf_counter()
-    res = subprocess.run(cmd, cwd=str(cwd or OWLOG_ROOT), env=env, capture_output=True, text=True, check=False)
+    res = subprocess.run(
+        cmd,
+        cwd=str(cwd or OWLOG_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
     elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
     if res.returncode != 0:
         raise RuntimeError(f"owlog failed ({res.returncode}): {cmd}\nstdout={res.stdout}\nstderr={res.stderr}")

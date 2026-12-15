@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 
 OWLOG_ROOT = Path(__file__).resolve().parents[1]
-OWLOG_BIN = OWLOG_ROOT / "bin" / "owlog"
+OWLOG_BIN = OWLOG_ROOT / "bin" / ("owlog.cmd" if sys.platform == "win32" else "owlog")
 FORBIDDEN_NAMES = frozenset(
     {"owlogbrain", "owlog-bench-10.2", "owlog-bench-10.2f"}
 )
@@ -1439,10 +1439,26 @@ def _owlog_timed(home_dir: Path, args: list[str], *, cwd: Path, no_home: bool = 
     env = os.environ.copy()
     env.pop("OWLOG_HOME", None)
     env.pop("OWLOG_BENCH", None)
-    cmd = [str(OWLOG_BIN)] if no_home else [str(OWLOG_BIN), "--home", str(home_dir)]
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if sys.platform == "win32":
+        prev_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{OWLOG_ROOT}{os.pathsep}{prev_pp}" if prev_pp else str(OWLOG_ROOT)
+        prefix = [sys.executable, "-B", "-m", "owlog"]
+    else:
+        prefix = [str(OWLOG_BIN)]
+    cmd = list(prefix) if no_home else [*prefix, "--home", str(home_dir)]
     cmd.extend(args)
     started = time.perf_counter()
-    proc = subprocess.run(cmd, cwd=str(cwd), env=env, capture_output=True, text=True, check=False)
+    proc = subprocess.run(
+        cmd,
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
     elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
     if proc.returncode != 0:
         raise RuntimeError(f"Owlog failed ({proc.returncode}) in {cwd}: {cmd}\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")

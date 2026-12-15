@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 OWLOG_ROOT = Path(__file__).resolve().parents[1]
-OWLOG_BIN = OWLOG_ROOT / "bin" / "owlog"
+OWLOG_BIN = OWLOG_ROOT / "bin" / ("owlog.cmd" if sys.platform == "win32" else "owlog")
 FORBIDDEN_NAMES = frozenset({".owlog", "owlogbrain"})
 
 AGENTS_MD = """# Studio Workspace Instructions
@@ -725,8 +725,23 @@ def _owlog(home: Path, args: list[str], *, cwd: Path | None = None, no_home: boo
     env.pop("OWLOG_HOME", None)
     env.pop("OWLOG_BENCH", None)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    cmd = [str(OWLOG_BIN), *(args if no_home else ["--home", str(home), *args])]
-    res = subprocess.run(cmd, cwd=str(cwd or OWLOG_ROOT), env=env, capture_output=True, text=True, check=False)
+    if sys.platform == "win32":
+        prev_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{OWLOG_ROOT}{os.pathsep}{prev_pp}" if prev_pp else str(OWLOG_ROOT)
+        prefix = [sys.executable, "-B", "-m", "owlog"]
+    else:
+        prefix = [str(OWLOG_BIN)]
+    cmd = [*prefix, *(args if no_home else ["--home", str(home), *args])]
+    res = subprocess.run(
+        cmd,
+        cwd=str(cwd or OWLOG_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
     if res.returncode != 0:
         raise RuntimeError(f"owlog failed ({res.returncode}): {cmd}\nstdout={res.stdout}\nstderr={res.stderr}")
     return res
