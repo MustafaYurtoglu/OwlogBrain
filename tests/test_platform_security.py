@@ -235,6 +235,21 @@ class ProjectIdentityNormalizationTests(unittest.TestCase):
 
 
 class PortableBoundedSubprocessAndGitFingerprintTests(unittest.TestCase):
+    def test_bounded_command_returns_if_pipe_writer_cannot_be_terminated(self) -> None:
+        command = [sys.executable, "-c", "import time; time.sleep(10)"]
+        with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+            try:
+                with (
+                    mock.patch("owlog.identity.subprocess.Popen", return_value=process),
+                    mock.patch("owlog.identity._terminate_process_tree"),
+                ):
+                    started = time.monotonic()
+                    self.assertIsNone(identity.bounded_command(command, started + 0.15))
+                    self.assertLess(time.monotonic() - started, 5.0)
+            finally:
+                process.kill()
+                process.wait(timeout=5.0)
+
     def test_bounded_command_enforces_deadline_and_output_cap_without_leaking(self) -> None:
         # 1. Normal bounded output succeeds.
         out = identity.bounded_command([sys.executable, "-B", "-c", "print('hello')"], time.monotonic() + 3.0)
@@ -372,34 +387,34 @@ class PortableBoundedSubprocessAndGitFingerprintTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 git_fingerprint.probe(repo, Path("src/CON.py"), portable=True)
 
-            # Simulated mid-read race change detected by portable probe.
+            # Simulate the target changing after the descriptor was read.
             real_lstat = os.lstat
-            calls = [0]
+            real_fstat = os.fstat
+            descriptor_stats = 0
+
+            def count_fstat(fd):
+                nonlocal descriptor_stats
+                descriptor_stats += 1
+                return real_fstat(fd)
 
             def racing_lstat(p):
                 st = real_lstat(p)
-                calls[0] += 1
-                if calls[0] >= 5:  # post-read lstat sees altered mtime_ns
-                    return SimpleNamespace(
-                        st_ino=st.st_ino,
-                        st_dev=st.st_dev,
-                        st_mtime_ns=st.st_mtime_ns + 1,
-                        st_ctime_ns=st.st_ctime_ns,
-                        st_size=st.st_size,
-                        st_mode=st.st_mode,
-                        st_nlink=st.st_nlink,
-                        st_file_attributes=0,
-                    )
+                if descriptor_stats >= 2 and Path(p) == target:
+                    fields = {name: getattr(st, name) for name in dir(st) if name.startswith("st_")}
+                    fields["st_mtime_ns"] += 1
+                    return SimpleNamespace(**fields)
                 return st
 
-            with mock.patch("owlog.git_fingerprint.os.lstat", side_effect=racing_lstat):
-                with self.assertRaises(ValueError):
+            target = (repo / "src" / "mod.py").resolve()
+            with (
+                mock.patch("owlog.git_fingerprint.os.fstat", side_effect=count_fstat),
+                mock.patch("owlog.git_fingerprint.os.lstat", side_effect=racing_lstat),
+            ):
+                with self.assertRaisesRegex(ValueError, "file changed during fingerprint"):
                     git_fingerprint.probe(repo, Path("src/mod.py"), portable=True)
 
             # On Windows CPython 3.12+, fstat().st_ctime_ns (ChangeTime) can legitimately
             # differ from lstat().st_ctime_ns (CreationTime) even when the file is untouched.
-            real_fstat = os.fstat
-
             def win_ctime_fstat(fd):
                 st = real_fstat(fd)
                 return SimpleNamespace(
@@ -425,6 +440,7 @@ class PortableBoundedSubprocessAndGitFingerprintTests(unittest.TestCase):
                     st_mode=st.st_mode,
                     st_nlink=st.st_nlink,
                     st_file_attributes=getattr(st, "st_file_attributes", 0),
+                    st_reparse_tag=getattr(st, "st_reparse_tag", 0),
                 )
 
             with (

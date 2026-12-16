@@ -178,7 +178,7 @@ class IntegrationTests(unittest.TestCase):
             home, project = _project(Path(raw))
             agents = project / "AGENTS.md"
             claude = project / "CLAUDE.md"
-            agents.write_text("user rules stay\n", encoding="utf-8")
+            agents.write_bytes(b"user rules stay\r\n")
             claude.write_text("claude rules stay\n", encoding="utf-8")
             before_agents = agents.read_bytes()
             before_claude = claude.read_bytes()
@@ -193,12 +193,14 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(agents.read_bytes(), before_agents)
             merged = run_cli(home, ["agents", "apply", "--path", str(project), "--merge"])
             self.assertEqual(merged.returncode, 0, merged.stderr)
+            self.assertTrue(agents.read_bytes().startswith(before_agents))
             text = agents.read_text(encoding="utf-8")
             self.assertTrue(text.startswith("user rules stay\n"))
             self.assertIn(STUB, text)
             self.assertIn("claude rules stay\n", claude.read_text(encoding="utf-8"))
             removed = run_cli(home, ["agents", "remove", "--path", str(project)])
             self.assertEqual(removed.returncode, 0, removed.stderr)
+            self.assertEqual(agents.read_bytes(), before_agents)
             self.assertEqual(agents.read_text(encoding="utf-8"), "user rules stay\n")
             self.assertNotIn("owlog:start", agents.read_text(encoding="utf-8"))
             run_cli(home, ["agents", "rollback", "--path", str(project)])

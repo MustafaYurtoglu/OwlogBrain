@@ -526,7 +526,7 @@ def bounded_command(
     codes: tuple[int, ...] = (0,),
     max_bytes: int = _GIT_OUTPUT,
 ) -> bytes | None:
-    """Run a command with monotonic deadline, output byte cap, and guaranteed cleanup.
+    """Run a command with a monotonic deadline, output byte cap, and bounded cleanup.
 
     Portable across macOS, Windows, and Linux (does not use selectors on pipes).
     """
@@ -557,16 +557,17 @@ def bounded_command(
         if stream is None:
             return
         try:
-            while True:
-                chunk = stream.read(8192)
-                if not chunk:
-                    return
-                remaining_cap = (max_bytes + 1) - len(result)
-                if remaining_cap > 0:
-                    result.extend(chunk[:remaining_cap])
-                if len(result) > max_bytes:
-                    exceeded = True
-                    return
+            with stream:
+                while True:
+                    chunk = stream.read(8192)
+                    if not chunk:
+                        return
+                    remaining_cap = (max_bytes + 1) - len(result)
+                    if remaining_cap > 0:
+                        result.extend(chunk[:remaining_cap])
+                    if len(result) > max_bytes:
+                        exceeded = True
+                        return
         except (OSError, ValueError):
             read_error = True
 
@@ -585,11 +586,8 @@ def bounded_command(
     finally:
         if process.poll() is None:
             _terminate_process_tree(process)
-        if process.stdout is not None:
-            try:
-                process.stdout.close()
-            except OSError:
-                pass
+        # The reader owns the pipe. Closing it here could block on a descendant
+        # that still holds the write end after process-tree termination failed.
         try:
             process.wait(timeout=1.0)
         except (OSError, subprocess.TimeoutExpired):

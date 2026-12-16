@@ -150,7 +150,9 @@ def _probe_portable(root: Path, path: Path) -> bytes | None:
 
 
 def git_facts(root: Path) -> dict:
-    deadline = time.monotonic() + .8
+    # A dirty fingerprint can start nine Git processes. Git for Windows needs
+    # more startup time, especially when multiple CLI processes are active.
+    deadline = time.monotonic() + (2.0 if IS_WINDOWS else 0.8)
     top = _git(root, deadline, "rev-parse", "--show-toplevel")
     local = False
     if top is not None:

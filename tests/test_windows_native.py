@@ -61,8 +61,8 @@ class WindowsNativeTests(unittest.TestCase):
             holder = subprocess.Popen(
                 [sys.executable, "-B", "-c", holder_code],
                 env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             )
             try:
                 deadline = time.monotonic() + 5.0

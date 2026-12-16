@@ -173,17 +173,18 @@ def _plan(path: Path) -> tuple[str, Path, str]:
     if not path.exists():
         return ("create", path, STUB + "\n")
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_bytes().decode("utf-8")
     except (OSError, UnicodeError):
         return ("unsafe", path, "")
     region = _region(text)
     if region is None:
         return ("unsafe", path, "")
-    if region == STUB:
+    stub = STUB.replace("\n", _line_ending(region))
+    if region == stub:
         return ("noop", path, text)
     start = text.find(START)
     end = text.find(END)
-    new_text = text[:start] + STUB + text[end + len(END) :]
+    new_text = text[:start] + stub + text[end + len(END) :]
     if new_text == text:
         return ("noop", path, text)
     return ("replace", path, new_text)
@@ -196,22 +197,22 @@ def _managed_plan(path: Path, *, merge: bool) -> tuple[str, str, bytes]:
     if not path.exists():
         return ("create", name, _CREATED)
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_bytes().decode("utf-8")
     except (OSError, UnicodeError):
         return ("refuse-unreadable", name, b"")
     if START not in text and END not in text:
         if not merge:
             return ("refuse-unmarked", name, b"")
-        joined = text if text.endswith("\n") or text == "" else text + "\n"
-        return ("append", name, (joined + STUB).encode("utf-8"))
+        return ("append", name, _append_stub(text).encode("utf-8"))
     region = _region(text)
     if region is None:
         return ("refuse-broken", name, b"")
-    if region == STUB:
+    stub = STUB.replace("\n", _line_ending(region))
+    if region == stub:
         return ("unchanged", name, b"")
     start = text.find(START)
     end = text.find(END)
-    new_text = text[:start] + STUB + text[end + len(END) :]
+    new_text = text[:start] + stub + text[end + len(END) :]
     return ("replace", name, new_text.encode("utf-8"))
 
 
@@ -219,7 +220,7 @@ def _remove_one(path: Path) -> str:
     if not path.exists():
         return "absent"
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_bytes().decode("utf-8")
     except (OSError, UnicodeError):
         return "unchanged"
     region = _region(text)
@@ -253,22 +254,27 @@ def _restore_one(path: Path, backup: Path | None) -> str:
     try:
         data = backup.read_bytes()
         current = path.read_bytes() if path.exists() else None
-        text = backup.read_text(encoding="utf-8")
+        text = data.decode("utf-8")
     except (OSError, UnicodeError):
         return "kept"
     if current == data:
         return "unchanged"
-    region = _region(text)
-    if region is None:
-        if START in text or END in text:
-            return "kept"
-        separator = "\n" if text and not text.endswith("\n") else ""
-        expected = {(text + separator + STUB).encode("utf-8")}
-    else:
-        start = text.index(region)
-        before, after = text[:start], text[start + len(region):]
-        removed = before + after
-        expected = {(before + STUB + after).encode("utf-8"), removed.encode("utf-8") if removed.strip() else None}
+    # Older versions normalized the entire file when editing it. Accept either
+    # exact transformation while still rejecting later edits by the user.
+    expected: set[bytes | None] = set()
+    for source in {text, text.replace("\r\n", "\n").replace("\r", "\n")}:
+        region = _region(source)
+        if region is None:
+            if START in source or END in source:
+                return "kept"
+            expected.add(_append_stub(source).encode("utf-8"))
+        else:
+            start = source.index(region)
+            before, after = source[:start], source[start + len(region):]
+            stub = STUB.replace("\n", _line_ending(region))
+            removed = before + after
+            expected.add((before + stub + after).encode("utf-8"))
+            expected.add(removed.encode("utf-8") if removed.strip() else None)
     if current not in expected:
         return "kept"
     mode = stat.S_IMODE(backup.stat().st_mode) & 0o777
@@ -276,6 +282,17 @@ def _restore_one(path: Path, backup: Path | None) -> str:
         mode &= stat.S_IMODE(path.stat().st_mode)
     atomic_write(path, data, mode=mode)
     return "restored"
+
+
+def _line_ending(text: str) -> str:
+    match = re.search(r"\r\n|\r|\n", text)
+    return match.group() if match else "\n"
+
+
+def _append_stub(text: str) -> str:
+    newline = _line_ending(text)
+    prefix = text if not text or text.endswith(("\n", "\r")) else text + newline
+    return prefix + STUB.replace("\n", newline)
 
 
 def _region(text: str) -> str | None:

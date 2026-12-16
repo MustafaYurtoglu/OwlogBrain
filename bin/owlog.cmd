@@ -1,6 +1,6 @@
 @echo off
 rem Run the Owlog CLI from any working directory on Windows. No install and no PATH change.
-setlocal EnableExtensions
+setlocal EnableExtensions DisableDelayedExpansion
 
 for %%I in ("%~dp0..") do set "ROOT=%%~fI"
 if defined PYTHONPATH (
@@ -51,7 +51,7 @@ endlocal & exit /b 1
 
 :is_windowsapps
 rem Inspect raw environment variable via SET so CMD never re-parses metacharacters.
-set %~1 2>nul | "%SystemRoot%\System32\findstr.exe" /I /L /C:"Microsoft\WindowsApps" /C:"Microsoft/WindowsApps" >nul 2>&1
+2>nul set %~1 | "%SystemRoot%\System32\findstr.exe" /I /L /C:"Microsoft\WindowsApps" /C:"Microsoft/WindowsApps" >nul 2>&1
 exit /b %ERRORLEVEL%
 
 :check_override
