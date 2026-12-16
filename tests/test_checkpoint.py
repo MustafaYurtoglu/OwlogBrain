@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import threading
 from pathlib import Path
@@ -15,6 +16,14 @@ from tests.test_skills import unittest_case
 
 
 def _commit(project: Path, message: str) -> None:
+    # Fixture Git and Owlog's isolated Git both honor repository-local config.
+    # Keep the index bytes identical to the fixture files under host autocrlf.
+    subprocess.run(
+        ["git", "config", "--local", "core.autocrlf", "false"],
+        cwd=project,
+        check=True,
+        capture_output=True,
+    )
     subprocess.run(["git", "add", "-A"], cwd=project, check=True, capture_output=True, text=True)
     subprocess.run(
         ["git", "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-m", message],
@@ -425,6 +434,22 @@ class CheckpointTests(unittest_case()):
             self.assertIn("status clean", wide.stdout)
             self.assertNotIn("commit unknown", wide.stdout)
             self.assertNotIn("git: omitted", wide.stdout)
+
+    def test_checkpoint_fixture_stays_clean_with_global_autocrlf(self) -> None:
+        with self.temp() as root:
+            home, project = root / "home", root / "project"
+            global_config = root / "gitconfig"
+            global_config.write_bytes(b"[core]\n    autocrlf = true\n")
+            with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(global_config), "GIT_CONFIG_NOSYSTEM": "1"}):
+                git_repo(project, None)
+                content = b"checkpoint fixture\r\n"
+                (project / "README.md").write_bytes(content)
+                _commit(project, "base")
+                blob = subprocess.run(
+                    ["git", "show", "HEAD:README.md"], cwd=project, check=True, capture_output=True,
+                ).stdout
+                self.assertEqual(blob, content)
+                self.assertEqual(save(home, project, task="Check fixture cleanliness")["git"]["status"], "clean")
 
     def test_concurrent_saves(self) -> None:
         with self.temp() as root:
