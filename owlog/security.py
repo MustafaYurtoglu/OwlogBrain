@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+from contextlib import contextmanager
 from pathlib import Path
 
 from owlog.errors import Exit, OwlogError
@@ -161,6 +162,18 @@ def ensure_memory_home(home: Path) -> None:
         ensure_private_home(home)
     else:
         ensure_dir(home)
+
+
+@contextmanager
+def memory_creation_owner():
+    """Scope the Windows default owner to the current user for storage writes."""
+    if IS_WINDOWS:
+        from owlog.windows_acl import creation_owner
+
+        with creation_owner():
+            yield
+    else:
+        yield
 
 
 def verify_memory_path(home: Path, target: Path) -> None:

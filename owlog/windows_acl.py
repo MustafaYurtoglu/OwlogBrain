@@ -33,6 +33,14 @@ _FULL_CONTROL = 0x001F01FF
 _SYSTEM = "S-1-5-18"
 _ADMINS = "S-1-5-32-544"
 _OWNER_RIGHTS = "S-1-3-4"
+_TOKEN_USER = 1
+_TOKEN_OWNER = 4
+_TOKEN_IMPERSONATION_LEVEL = 9
+_TOKEN_DUPLICATE = 0x0002
+_TOKEN_IMPERSONATE = 0x0004
+_TOKEN_QUERY = 0x0008
+_TOKEN_ADJUST_DEFAULT = 0x0080
+_SECURITY_IMPERSONATION = 2
 
 
 class _UnicodeString(c.Structure):
@@ -71,6 +79,8 @@ def _bind(dll, name, result, *args):
 _close = _bind(_kernel, "CloseHandle", w.BOOL, w.HANDLE)
 _free = _bind(_kernel, "LocalFree", _ptr, _ptr)
 _current_process = _bind(_kernel, "GetCurrentProcess", w.HANDLE)
+_current_thread = _bind(_kernel, "GetCurrentThread", w.HANDLE)
+_current_thread_id = _bind(_kernel, "GetCurrentThreadId", w.DWORD)
 _drive_type = _bind(_kernel, "GetDriveTypeW", w.UINT, w.LPCWSTR)
 _create_relative = _bind(_nt, "NtCreateFile", c.c_long, c.POINTER(w.HANDLE), w.DWORD,
                          c.POINTER(_ObjectAttributes), c.POINTER(_IoStatusBlock), _ptr, w.DWORD,
@@ -83,8 +93,14 @@ _file_info = _bind(_kernel, "GetFileInformationByHandleEx", w.BOOL, w.HANDLE, c.
 _volume_info = _bind(_kernel, "GetVolumeInformationByHandleW", w.BOOL, w.HANDLE, w.LPWSTR, w.DWORD,
                      _ptr, _ptr, c.POINTER(w.DWORD), w.LPWSTR, w.DWORD)
 _open_token = _bind(_security, "OpenProcessToken", w.BOOL, w.HANDLE, w.DWORD, c.POINTER(w.HANDLE))
+_open_thread_token = _bind(_security, "OpenThreadToken", w.BOOL, w.HANDLE, w.DWORD,
+                           w.BOOL, c.POINTER(w.HANDLE))
 _token_info = _bind(_security, "GetTokenInformation", w.BOOL, w.HANDLE, c.c_int, _ptr, w.DWORD,
                     c.POINTER(w.DWORD))
+_duplicate_token = _bind(_security, "DuplicateTokenEx", w.BOOL, w.HANDLE, w.DWORD, _ptr,
+                         c.c_int, c.c_int, c.POINTER(w.HANDLE))
+_set_token_info = _bind(_security, "SetTokenInformation", w.BOOL, w.HANDLE, c.c_int, _ptr, w.DWORD)
+_set_thread_token = _bind(_security, "SetThreadToken", w.BOOL, c.POINTER(w.HANDLE), w.HANDLE)
 _sid_to_string = _bind(_security, "ConvertSidToStringSidW", w.BOOL, _ptr, c.POINTER(_ptr))
 _parse_sddl = _bind(_security, "ConvertStringSecurityDescriptorToSecurityDescriptorW",
                     w.BOOL, w.LPCWSTR, w.DWORD, c.POINTER(_ptr), _ptr)
@@ -110,19 +126,89 @@ def _sid_string(sid: _ptr) -> str:
 def current_user_sid() -> str:
     """Return TokenUser from the process token. Localized account names are irrelevant."""
     token = w.HANDLE()
-    if not _open_token(_current_process(), 0x8, c.byref(token)):  # TOKEN_QUERY
+    if not _open_token(_current_process(), _TOKEN_QUERY, c.byref(token)):
         raise c.WinError(c.get_last_error())
     try:
-        size = w.DWORD()
-        if _token_info(token, 1, None, 0, c.byref(size)) or c.get_last_error() != 122:
-            raise c.WinError(c.get_last_error())
-        data = c.create_string_buffer(size.value)
-        if not _token_info(token, 1, data, size, c.byref(size)):  # TokenUser
-            raise c.WinError(c.get_last_error())
-        # TOKEN_USER starts with SID_AND_ATTRIBUTES, whose first member is PSID.
-        return _sid_string(_ptr.from_buffer(data))
+        return _token_sid(token, _TOKEN_USER)
     finally:
         _close(token)
+
+
+def _token_sid_pointer(token, kind: int) -> _ptr:
+    size = w.DWORD()
+    if _token_info(token, kind, None, 0, c.byref(size)) or c.get_last_error() != 122:
+        raise c.WinError(c.get_last_error())
+    data = c.create_string_buffer(size.value)
+    if not _token_info(token, kind, data, size, c.byref(size)):
+        raise c.WinError(c.get_last_error())
+    # Both TOKEN_USER and TOKEN_OWNER begin with a PSID pointing into data.
+    return _ptr.from_buffer(data)
+
+
+def _token_sid(token, kind: int) -> str:
+    return _sid_string(_token_sid_pointer(token, kind))
+
+
+def _restore_creation_owner(previous: w.HANDLE, thread_id: int) -> None:
+    restored = False
+    try:
+        if _current_thread_id() == thread_id:
+            restored = bool(_set_thread_token(None, previous))
+    finally:
+        if not restored:
+            # Do not run callers, exit hooks or potentially blocking diagnostic I/O.
+            os._exit(Exit.PATH)
+
+
+@contextmanager
+def creation_owner():
+    """Use TokenUser as the default owner for this thread's storage operations."""
+    previous, process, duplicate = w.HANDLE(), w.HANDLE(), w.HANDLE()
+    thread_id = _current_thread_id()
+    restore_required = False
+    try:
+        try:
+            access = _TOKEN_QUERY | _TOKEN_DUPLICATE
+            if _open_thread_token(_current_thread(), access | _TOKEN_IMPERSONATE, True, c.byref(previous)):
+                effective = previous
+                level, size = c.c_int(), w.DWORD()
+                if not _token_info(effective, _TOKEN_IMPERSONATION_LEVEL, c.byref(level),
+                                   c.sizeof(level), c.byref(size)):
+                    raise c.WinError(c.get_last_error())
+                if level.value < _SECURITY_IMPERSONATION:
+                    raise OwlogError(Exit.PATH, "Windows memory storage requires an impersonation-level thread token.")
+            else:
+                if c.get_last_error() != 1008:  # ERROR_NO_TOKEN
+                    raise c.WinError(c.get_last_error())
+                if not _open_token(_current_process(), access, c.byref(process)):
+                    raise c.WinError(c.get_last_error())
+                effective = process
+            user = _token_sid_pointer(effective, _TOKEN_USER)
+            user_sid = _sid_string(user)
+            if user_sid != current_user_sid():
+                raise OwlogError(Exit.PATH, "Refusing Windows memory storage while impersonating a different user.")
+            if _token_sid(effective, _TOKEN_OWNER) != user_sid:
+                # Duplicate the effective token as an impersonation token without adding privileges.
+                access = _TOKEN_QUERY | _TOKEN_IMPERSONATE | _TOKEN_ADJUST_DEFAULT
+                if not _duplicate_token(effective, access, None, _SECURITY_IMPERSONATION, 2, c.byref(duplicate)):
+                    raise c.WinError(c.get_last_error())
+                if not _set_token_info(duplicate, _TOKEN_OWNER, c.byref(user), c.sizeof(user)):
+                    raise c.WinError(c.get_last_error())
+                # Arm cleanup before assignment in case Python interrupts the call.
+                restore_required = True
+                if not _set_thread_token(None, duplicate):
+                    raise c.WinError(c.get_last_error())
+        except OSError as exc:
+            raise _unverified(getattr(exc, "winerror", None)) from exc
+        yield
+    finally:
+        try:
+            if restore_required:
+                _restore_creation_owner(previous, thread_id)
+        finally:
+            for handle in (duplicate, process, previous):
+                if handle:
+                    _close(handle)
 
 
 def _path_state(path: Path):

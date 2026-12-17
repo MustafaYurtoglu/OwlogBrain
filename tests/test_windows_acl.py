@@ -2,28 +2,170 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from owlog.atomic import atomic_create, atomic_write
 from owlog.checkpoint import history, save
+from owlog.cli import main
 from owlog.errors import Exit, OwlogError
 from owlog.index import _require_sqlite_memory_temp_store, connect_rw
 from owlog.install import _read_inventory
 from owlog.lock import exclusive
 from owlog.session import load_ids
 from owlog.store import ensure_home, load_record, read_memory
-from tests.helpers import make_file_symlink_or_skip, make_windows_junction, run_cli
+from tests.helpers import ROOT, make_file_symlink_or_skip, make_windows_junction, run_cli
 
 if sys.platform == "win32":
+    from owlog import windows_acl
     from owlog.windows_acl import _make_directory, current_user_sid, ensure_private_home, verify_object, verify_tree
 
 
 @unittest.skipUnless(sys.platform == "win32", "Requires native Windows NTFS.")
 class WindowsMemoryAclTests(unittest.TestCase):
+    def test_creation_owner_restores_existing_token_and_is_thread_local(self) -> None:
+        acl = windows_acl
+        access = acl._TOKEN_QUERY | acl._TOKEN_DUPLICATE | acl._TOKEN_IMPERSONATE
+        process, previous = acl.w.HANDLE(), acl.w.HANDLE()
+        real_set, real_sid = acl._set_thread_token, acl._token_sid
+
+        def thread_identity():
+            handle = acl.w.HANDLE()
+            if not acl._open_thread_token(acl._current_thread(), acl._TOKEN_QUERY, True, acl.c.byref(handle)):
+                return None
+            try:
+                size = acl.w.DWORD()
+                acl._token_info(handle, 10, None, 0, acl.c.byref(size))  # TokenStatistics
+                data = acl.c.create_string_buffer(size.value)
+                self.assertTrue(acl._token_info(handle, 10, data, size, acl.c.byref(size)))
+                return acl.c.c_uint64.from_buffer(data).value  # TokenId LUID
+            finally:
+                acl._close(handle)
+
+        self.assertIsNone(thread_identity())
+        self.assertTrue(acl._open_token(acl._current_process(), acl._TOKEN_QUERY | acl._TOKEN_DUPLICATE,
+                                       acl.c.byref(process)))
+        try:
+            self.assertTrue(acl._duplicate_token(process, access, None, 2, 2, acl.c.byref(previous)))
+            self.assertTrue(real_set(None, previous))
+            try:
+                original_id = thread_identity()
+                self.assertIsNotNone(original_id)
+
+                def query_identity(handle, kind):
+                    if kind == acl._TOKEN_OWNER and thread_identity() == original_id:
+                        return acl._ADMINS
+                    return real_sid(handle, kind)
+
+                with patch.object(acl, "_token_sid", side_effect=query_identity):
+                    with acl.creation_owner():
+                        scoped_id = thread_identity()
+                        self.assertIsNotNone(scoped_id)
+                        self.assertNotEqual(scoped_id, original_id)
+                        with acl.creation_owner():
+                            self.assertEqual(thread_identity(), scoped_id)
+                        other = []
+                        worker = threading.Thread(target=lambda: other.append(thread_identity()))
+                        worker.start()
+                        worker.join()
+                        self.assertEqual(other, [None])
+                    self.assertEqual(thread_identity(), original_id)
+
+                    def interrupt_assignment(thread, handle):
+                        result = real_set(thread, handle)
+                        if thread_identity() != original_id:
+                            raise KeyboardInterrupt()
+                        return result
+
+                    with patch.object(acl, "_set_thread_token", side_effect=interrupt_assignment):
+                        with self.assertRaises(KeyboardInterrupt):
+                            with acl.creation_owner():
+                                self.fail("Interrupted setup must not enter the scope.")
+                    self.assertEqual(thread_identity(), original_id)
+            finally:
+                self.assertTrue(real_set(None, None))
+        finally:
+            if previous:
+                acl._close(previous)
+            acl._close(process)
+        self.assertIsNone(thread_identity())
+
+    def test_unrestorable_creation_owner_terminates_process(self) -> None:
+        child = """
+from unittest.mock import patch
+from owlog import windows_acl as acl
+real_set, real_sid = acl._set_thread_token, acl._token_sid
+
+def query_identity(handle, kind):
+    return acl._ADMINS if kind == acl._TOKEN_OWNER else real_sid(handle, kind)
+
+def set_thread_token(thread, handle):
+    return real_set(thread, handle) if handle else False
+
+with patch.object(acl, "_token_sid", side_effect=query_identity):
+    with patch.object(acl, "_set_thread_token", side_effect=set_thread_token):
+        with acl.creation_owner():
+            print("entered scope", flush=True)
+print("continued with the wrong security context", flush=True)
+"""
+        result = subprocess.run([sys.executable, "-B", "-c", child], cwd=ROOT, capture_output=True,
+                                text=True, timeout=15, check=False)
+        self.assertEqual(result.returncode, Exit.PATH, result.stderr)
+        self.assertEqual(result.stdout.strip(), "entered scope")
+
+    def test_storage_uses_token_user_when_default_owner_differs(self) -> None:
+        acl = windows_acl
+        original = acl._token_sid
+
+        def thread_token_sid(kind):
+            handle = acl.w.HANDLE()
+            if not acl._open_thread_token(acl._current_thread(), acl._TOKEN_QUERY, True, acl.c.byref(handle)):
+                self.assertEqual(acl.c.get_last_error(), 1008)  # ERROR_NO_TOKEN
+                return None
+            try:
+                return original(handle, kind)
+            finally:
+                acl._close(handle)
+
+        def query_identity(handle, kind):
+            if kind == acl._TOKEN_OWNER and thread_token_sid(kind) is None:
+                # Model the runner's mismatched default owner. The duplicate,
+                # impersonation, filesystem creation and ACL reads remain native.
+                return acl._ADMINS
+            return original(handle, kind)
+
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            home, project = base / "home", base / "project"
+            project.mkdir()
+            with patch.object(acl, "_token_sid", side_effect=query_identity):
+                with self.assertRaisesRegex(RuntimeError, "fixture"):
+                    with exclusive(home):
+                        self.assertEqual(thread_token_sid(acl._TOKEN_OWNER), current_user_sid())
+                        verify_object(home / ".lock")
+                        raise RuntimeError("fixture")
+                self.assertIsNone(thread_token_sid(acl._TOKEN_OWNER))
+
+                for args in (
+                    ["init"],
+                    ["remember", "--project", "--type", "fact", "--title", "Ownership check",
+                     "New memory files must use the current user SID."],
+                    ["checkpoint", "save", "--task", "Verify ownership"],
+                    ["status", "--rebuild"],
+                ):
+                    self.assertEqual(main(["--home", str(home), *args, "--path", str(project)]), Exit.OK)
+                    self.assertIsNone(thread_token_sid(acl._TOKEN_OWNER))
+            verify_tree(home)
+
+            with patch.object(acl, "current_user_sid", return_value=acl._ADMINS):
+                with self.assertRaisesRegex(OwlogError, "current user is not the owner"):
+                    verify_object(home / ".lock")
+
     def test_fresh_home_and_artifacts_under_parent_with_inheritable_read_access(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             parent = Path(raw) / "permissive parent"

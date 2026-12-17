@@ -10,7 +10,7 @@ from owlog.atomic import atomic_write
 from owlog.errors import Exit, OwlogError
 from owlog.paths import bench_file, context_file
 from owlog.platform_compat import is_link_or_reparse, max_rss, open_nofollow_flags, set_fd_mode, write_all
-from owlog.security import ensure_memory_home, verify_memory_path
+from owlog.security import ensure_memory_home, memory_creation_owner, verify_memory_path
 
 
 def rss() -> tuple[int | None, str]:
@@ -30,6 +30,7 @@ def record_context(home: Path, payload: dict) -> None:
     _record(home, context_file(home), payload)
 
 
+@memory_creation_owner()
 def _record(home: Path, path: Path, payload: dict) -> None:
     rss_value, unit = rss()
     line = dict(payload)

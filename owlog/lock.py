@@ -18,7 +18,7 @@ from owlog.platform_compat import (
     set_fd_mode,
     set_path_mode,
 )
-from owlog.security import ensure_memory_home, verify_memory_home
+from owlog.security import ensure_memory_home, memory_creation_owner, verify_memory_home
 
 _local = threading.local()
 
@@ -26,6 +26,13 @@ _local = threading.local()
 @contextmanager
 def exclusive(home: Path, *, timeout: float | None = None):
     """Block other processes at ~/.owlog/.lock. A nested call in this thread reenters."""
+    with memory_creation_owner():
+        with _exclusive(home, timeout=timeout):
+            yield
+
+
+@contextmanager
+def _exclusive(home: Path, *, timeout: float | None):
     home_key = os.path.abspath(home) if IS_WINDOWS else None
     depth = getattr(_local, "depth", 0)
     if depth:

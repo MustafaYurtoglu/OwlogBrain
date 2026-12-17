@@ -12,7 +12,7 @@ from owlog.errors import Exit, OwlogError
 from owlog.lock import exclusive
 from owlog.markdown import Record
 from owlog.platform_compat import IS_WINDOWS, is_link_or_reparse, replace_with_retry, set_path_mode, sqlite_readonly_uri
-from owlog.security import refuse_symlinks_under_home
+from owlog.security import memory_creation_owner, refuse_symlinks_under_home
 
 SCHEMA = """
 CREATE TABLE records_meta (
@@ -66,6 +66,7 @@ def assert_fts5(connection: sqlite3.Connection) -> None:
     connection.execute("DROP TABLE temp.owlog_fts5_probe")
 
 
+@memory_creation_owner()
 def connect_rw(path: Path) -> sqlite3.Connection:
     if is_link_or_reparse(path):
         raise OwlogError(Exit.PATH, "Refusing to open a symlink index.")
@@ -106,6 +107,7 @@ def _connect(path: Path, *, readonly: bool = False) -> sqlite3.Connection:
     return connection
 
 
+@memory_creation_owner()
 def open_reader(path: Path) -> sqlite3.Connection:
     if is_link_or_reparse(path):
         raise OwlogError(Exit.PATH, "Refusing to open a symlink index.")
@@ -140,6 +142,7 @@ def rebuild(
     _rebuild(path, active, superseded, None, extra)
 
 
+@memory_creation_owner()
 def _rebuild(
     path: Path,
     active: list[Record],
@@ -181,6 +184,7 @@ def _rebuild(
     os_replace(tmp, path)
 
 
+@memory_creation_owner()
 def upsert(path: Path, record: Record, *, in_fts: bool, retired: Record | None = None) -> None:
     connection = connect_rw(path)
     try:
@@ -205,6 +209,7 @@ def _replace(connection: sqlite3.Connection, record: Record, *, in_fts: bool) ->
     _insert(connection, record, in_fts=in_fts)
 
 
+@memory_creation_owner()
 def search_ids(path: Path, match: str, *, type_name: str | None, limit: int | None = None) -> list[tuple[str, float, str]]:
     connection = open_reader(path)
     try:
@@ -235,6 +240,7 @@ def search_ids(path: Path, match: str, *, type_name: str | None, limit: int | No
         connection.close()
 
 
+@memory_creation_owner()
 def has_retired_confirmed(path: Path) -> bool:
     connection = open_reader(path)
     try:

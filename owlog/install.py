@@ -43,7 +43,8 @@ from owlog.platform_compat import (
     write_all,
 )
 from owlog.security import (
-    ensure_dir, ensure_memory_home, refuse_symlinks_under_home, resolve_directory, verify_memory_home, verify_memory_path,
+    ensure_dir, ensure_memory_home, memory_creation_owner, refuse_symlinks_under_home, resolve_directory,
+    verify_memory_home, verify_memory_path,
 )
 from owlog.stack import detect
 
@@ -190,6 +191,7 @@ def preview(home: Path, project: Path, *, digest: str, agent: str = "") -> dict:
     return report
 
 
+@memory_creation_owner()
 def approve(home: Path, project: Path, *, digest: str, agent: str, decision: str = "") -> dict:
     """Record one explicit decision. A preview or a recommendation is not approval."""
     root = _project(project)
@@ -559,6 +561,7 @@ def _folder(skill_path: str) -> str:
     return "" if folder == "." else folder
 
 
+@memory_creation_owner()
 def _stage(home, project_id, owner, repo, commit_sha, skill_path, files, extra_files, license_text, tree_sha) -> dict:
     skill_file = next(item for item in files if item["path"] == skill_path)
     name = _skill_name(skill_file["text"], skill_path)

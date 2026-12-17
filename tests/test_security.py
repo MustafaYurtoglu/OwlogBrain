@@ -204,6 +204,7 @@ class SecurityTests(unittest.TestCase):
             "ssl",
             "time",
             "ctypes",
+            "functools",
             "errno",
             "msvcrt",
         }
