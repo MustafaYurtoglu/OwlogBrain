@@ -28,6 +28,105 @@ if sys.platform == "win32":
 
 @unittest.skipUnless(sys.platform == "win32", "Requires native Windows NTFS.")
 class WindowsMemoryAclTests(unittest.TestCase):
+    def test_unsupported_namespace_and_remote_drive_refused_before_open(self) -> None:
+        acl = windows_acl
+        with patch.object(acl, "_open_acl_handle") as open_handle:
+            for path in (r"\\?\UNC\example.invalid\share\home", r"\\?\Volume{fixture}\home",
+                         r"\\.\C:\home"):
+                with self.subTest(path=path), self.assertRaises(OwlogError):
+                    with acl._checked_handle(Path(path), missing_ok=False):
+                        self.fail("Unsupported namespace reached ACL verification.")
+            with patch.object(acl, "_drive_type", return_value=4):  # DRIVE_REMOTE
+                with self.assertRaisesRegex(OwlogError, "fixed local NTFS volume"):
+                    with acl._checked_handle(Path(r"\\?\Z:\home"), missing_ok=False):
+                        self.fail("A remote drive reached ACL verification.")
+            open_handle.assert_not_called()
+
+    def test_extended_dos_home_and_drive_root(self) -> None:
+        acl = windows_acl
+        with tempfile.TemporaryDirectory() as raw:
+            parent = Path(raw).resolve() / "Long parent \u011f with spaces"
+            parent.mkdir()
+            extended = Path(acl._DOS_PREFIX + str(parent))
+            for root in (Path(parent.anchor), Path(extended.anchor)):
+                with acl._checked_handle(root, missing_ok=False) as (handle, directory):
+                    self.assertTrue(directory)
+                    acl._require_ntfs(handle)
+            ensure_private_home(extended / "home")
+            with exclusive(extended / "home"):
+                self.assertTrue((parent / "home" / ".lock").is_file())
+            self.assertTrue(verify_object(parent / "home", home=True, protected=True))
+
+    def test_short_dos_home_uses_the_same_ntfs_object(self) -> None:
+        acl = windows_acl
+        short_name = acl._bind(acl._kernel, "GetShortPathNameW", acl.w.DWORD,
+                               acl.w.LPCWSTR, acl.w.LPWSTR, acl.w.DWORD)
+        with tempfile.TemporaryDirectory() as raw:
+            parent = Path(raw).resolve() / "Long parent \u011f with spaces"
+            parent.mkdir()
+            buffer = acl.c.create_unicode_buffer(32768)
+            length = short_name(str(parent), buffer, len(buffer))
+            self.assertGreater(length, 0, f"GetShortPathNameW failed ({acl.c.get_last_error()}).")
+            self.assertLess(length, len(buffer))
+            short = Path(buffer.value)
+            if short.name == parent.name:
+                self.skipTest("The disposable NTFS volume did not generate a short name.")
+            self.assertTrue(short.samefile(parent))
+            home = short / "home"
+            ensure_private_home(home)
+            with exclusive(home):
+                self.assertTrue((parent / "home" / ".lock").is_file())
+            self.assertTrue(verify_object(parent / "home", home=True, protected=True))
+
+    def test_similar_dos_names_with_different_file_ids_are_refused(self) -> None:
+        acl = windows_acl
+        with tempfile.TemporaryDirectory() as raw:
+            parent = Path(raw).resolve()
+            first, other = parent / "Report 1", parent / "Report 2"
+            ensure_private_home(first)
+            ensure_private_home(other)
+            with patch.object(acl, "_dos_path", return_value=acl._DOS_PREFIX + str(other)):
+                with self.assertRaisesRegex(OwlogError, "resolved to an unexpected path"):
+                    verify_object(first, home=True)
+
+    def test_case_sensitive_dos_names_with_different_file_ids_are_refused(self) -> None:
+        acl = windows_acl
+        set_file_info = acl._bind(acl._kernel, "SetFileInformationByHandle", acl.w.BOOL,
+                                   acl.w.HANDLE, acl.c.c_int, acl._ptr, acl.w.DWORD)
+        with tempfile.TemporaryDirectory() as raw:
+            parent = Path(raw).resolve() / "case-sensitive"
+            parent.mkdir()
+            handle = acl._open(str(parent), 0x100, acl._FILE_SHARE_ALL, None, acl._OPEN_EXISTING,
+                               acl._OPEN_REPARSE_POINT | acl._BACKUP_SEMANTICS, None)
+            self.assertNotEqual(handle, acl._INVALID_HANDLE)
+            try:
+                flags = acl.w.ULONG(1)  # FILE_CS_FLAG_CASE_SENSITIVE_DIR
+                if not set_file_info(handle, 23, acl.c.byref(flags), acl.c.sizeof(flags)):
+                    code = acl.c.get_last_error()
+                    if code in {1, 5, 50, 87, 1314}:
+                        self.skipTest(f"Cannot set per-directory case sensitivity on disposable NTFS (Windows error {code}).")
+                    self.fail(f"Unexpected SetFileInformationByHandle failure ({code}).")
+            finally:
+                acl._close(handle)
+            first, other = parent / "Report", parent / "report"
+            first.write_text("first", encoding="utf-8")
+            other.write_text("other", encoding="utf-8")
+            self.assertFalse(first.samefile(other))
+            with patch.object(acl, "_dos_path", return_value=acl._DOS_PREFIX + str(other)):
+                with self.assertRaisesRegex(OwlogError, "resolved to an unexpected path"):
+                    verify_object(first)
+
+    def test_alias_check_refuses_an_intermediate_junction_to_the_same_object(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            parent = Path(raw).resolve()
+            target, junction = parent / "target", parent / "junction"
+            target.mkdir()
+            ensure_private_home(target / "home")
+            make_windows_junction(junction, target)
+            with self.assertRaisesRegex(OwlogError, "reparse point"):
+                verify_object(junction / "home", home=True)
+            self.assertTrue(verify_object(target / "home", home=True, protected=True))
+
     def test_creation_owner_restores_existing_token_and_is_thread_local(self) -> None:
         acl = windows_acl
         access = acl._TOKEN_QUERY | acl._TOKEN_DUPLICATE | acl._TOKEN_IMPERSONATE

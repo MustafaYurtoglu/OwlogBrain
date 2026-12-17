@@ -41,6 +41,7 @@ _TOKEN_IMPERSONATE = 0x0004
 _TOKEN_QUERY = 0x0008
 _TOKEN_ADJUST_DEFAULT = 0x0080
 _SECURITY_IMPERSONATION = 2
+_DOS_PREFIX = "\\\\?\\"
 
 
 class _UnicodeString(c.Structure):
@@ -58,6 +59,10 @@ class _IoStatusBlock(c.Structure):
 
 class _FileAttributeTagInfo(c.Structure):
     _fields_ = [("attributes", w.DWORD), ("tag", w.DWORD)]
+
+
+class _FileIdInfo(c.Structure):
+    _fields_ = [("volume_serial", c.c_uint64), ("file_id", c.c_ubyte * 16)]
 
 
 class _AclSizeInfo(c.Structure):
@@ -253,11 +258,11 @@ def _dos_path(handle) -> str:
         length = _final_path(handle, buffer, len(buffer), 0)
     if not length or length >= len(buffer):
         raise c.WinError(c.get_last_error())
-    return buffer.value.removeprefix("\\\\?\\")
+    return buffer.value
 
 
 @contextmanager
-def _checked_handle(path: Path, *, missing_ok: bool):
+def _open_acl_handle(path: Path, *, missing_ok: bool = False):
     handle = _open(str(path), _READ_CONTROL | _FILE_READ_ATTRIBUTES, _FILE_SHARE_ALL,
                    None, _OPEN_EXISTING, _OPEN_REPARSE_POINT | _BACKUP_SEMANTICS, None)
     if handle == _INVALID_HANDLE:
@@ -272,11 +277,54 @@ def _checked_handle(path: Path, *, missing_ok: bool):
             raise c.WinError(c.get_last_error())
         if info.attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise OwlogError(Exit.PATH, "Refusing a symlink or reparse point during Windows ACL verification.")
-        if os.path.normcase(_dos_path(handle)) != os.path.normcase(str(path)):
-            raise OwlogError(Exit.PATH, "Windows ACL verification resolved to an unexpected path.")
         yield handle, bool(info.attributes & stat.FILE_ATTRIBUTE_DIRECTORY)
     finally:
         _close(handle)
+
+
+def _file_identity(handle) -> tuple[int, bytes]:
+    info = _FileIdInfo()
+    if not _file_info(handle, 18, c.byref(info), c.sizeof(info)):  # FileIdInfo
+        raise c.WinError(c.get_last_error())
+    return info.volume_serial, bytes(info.file_id)
+
+
+def _verify_alias(handle, requested: Path, resolved: Path) -> None:
+    mismatch = "Windows ACL verification resolved to an unexpected path."
+    # Restrict alias checks to the same local DOS drive. Do not canonicalize
+    # ancestors with resolve(), which could hide an intermediate reparse point.
+    drive = requested.drive.removeprefix(_DOS_PREFIX)
+    if (validate_absolute_root_path(resolved) is not None
+            or drive.upper() != resolved.drive.removeprefix(_DOS_PREFIX).upper()):
+        raise OwlogError(Exit.PATH, mismatch)
+    _require_ntfs(handle)
+    identity = _file_identity(handle)
+    for path in (requested, resolved):
+        for component in (path, *path.parents)[::-1]:
+            if component.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise OwlogError(Exit.PATH, "Refusing a symlink or reparse point during Windows ACL verification.")
+        with _open_acl_handle(path) as (candidate, _):
+            if _file_identity(candidate) != identity:
+                raise OwlogError(Exit.PATH, mismatch)
+
+
+@contextmanager
+def _checked_handle(path: Path, *, missing_ok: bool):
+    problem = validate_absolute_root_path(path)
+    if problem is not None:
+        raise OwlogError(Exit.PATH, problem)
+    drive = path.drive.removeprefix(_DOS_PREFIX)
+    if _drive_type(drive + "\\") != _DRIVE_FIXED:
+        raise OwlogError(Exit.PATH, "Windows OWLOG_HOME requires a directory on a fixed local NTFS volume.")
+    with _open_acl_handle(path, missing_ok=missing_ok) as entry:
+        if entry is not None:
+            handle, _ = entry
+            resolved = _dos_path(handle)
+            # The extended DOS prefix is representational. Compare every
+            # component's case exactly before taking this fast path.
+            if str(path).removeprefix(_DOS_PREFIX) != resolved.removeprefix(_DOS_PREFIX):
+                _verify_alias(handle, path, Path(resolved))
+        yield entry
 
 
 def _require_ntfs(handle) -> None:

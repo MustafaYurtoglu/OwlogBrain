@@ -170,12 +170,13 @@ class UnifiedDiscoveryTests(unittest_case()):
             raw.begin()
             return raw
 
+        responses = [
+            response(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"),
+            response(b"HTTP/1.1 302 Found\r\nLocation: https://localhost/db\r\nContent-Length: 0\r\n\r\n"),
+            response(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nmore"),
+        ]
         with patch("owlog.discover._first_public_ip"), patch("owlog.discover.http.client.HTTPSConnection") as conn:
-            conn.return_value.getresponse.side_effect = [
-                response(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"),
-                response(b"HTTP/1.1 302 Found\r\nLocation: https://localhost/db\r\nContent-Length: 0\r\n\r\n"),
-                response(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nmore"),
-            ]
+            conn.return_value.getresponse.side_effect = responses
             self.assertEqual(budget.get("https://api.github.com/test")[2], b"hello")
             self.assertEqual(budget.get("https://raw.githubusercontent.com/test")[0], 302)
             with self.assertRaises(OwlogError):
@@ -184,6 +185,8 @@ class UnifiedDiscoveryTests(unittest_case()):
             self.assertEqual(budget.requests, 3)
             self.assertEqual(budget.stopped, "response byte limit")
             self.assertEqual(conn.call_count, 3)
+            for raw in responses:
+                self.assertTrue(raw.closed, f"HTTP {raw.status} response remained open")
 
     def test_synthetic_comparison(self):
         with self.temp() as folder:

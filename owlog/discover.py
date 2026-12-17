@@ -398,19 +398,19 @@ def _pinned_get(
         if api_version is not None:
             request_headers["X-GitHub-Api-Version"] = api_version
         connection.request("GET", path, headers=request_headers)
-        response = connection.getresponse()
-        status = response.status
-        headers = {key.casefold(): value for key, value in response.getheaders()}
-        if status in {301, 302, 303, 307, 308}:
-            if not allow_redirects:
-                return status, headers, b""
-            response.read(MAX_RESPONSE_BYTES + 1)
-            location = headers.get("location") or ""
-            if hops >= 2 or not location:
-                raise OwlogError(Exit.PATH, "Refusing a long redirect chain.")
-            target = urllib.parse.urljoin(url, location)
-            return _pinned_get(target, resolver, hops + 1, allowed, allow_redirects, accept, api_version, read_body, timeout)
-        body = read_body(response) if read_body is not None else response.read(MAX_RESPONSE_BYTES + 1)
+        with connection.getresponse() as response:
+            status = response.status
+            headers = {key.casefold(): value for key, value in response.getheaders()}
+            if status in {301, 302, 303, 307, 308}:
+                if not allow_redirects:
+                    return status, headers, b""
+                response.read(MAX_RESPONSE_BYTES + 1)
+                location = headers.get("location") or ""
+                if hops >= 2 or not location:
+                    raise OwlogError(Exit.PATH, "Refusing a long redirect chain.")
+                target = urllib.parse.urljoin(url, location)
+                return _pinned_get(target, resolver, hops + 1, allowed, allow_redirects, accept, api_version, read_body, timeout)
+            body = read_body(response) if read_body is not None else response.read(MAX_RESPONSE_BYTES + 1)
     except OwlogError:
         raise
     except (http.client.HTTPException, TimeoutError, OSError, ssl.SSLError) as exc:
