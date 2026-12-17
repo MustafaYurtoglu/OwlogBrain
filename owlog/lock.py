@@ -9,6 +9,7 @@ from pathlib import Path
 
 from owlog.errors import Exit, OwlogError
 from owlog.platform_compat import (
+    IS_WINDOWS,
     acquire_file_lock,
     is_link_or_reparse,
     is_symlink_open_error,
@@ -17,6 +18,7 @@ from owlog.platform_compat import (
     set_fd_mode,
     set_path_mode,
 )
+from owlog.security import ensure_memory_home, verify_memory_home
 
 _local = threading.local()
 
@@ -24,8 +26,11 @@ _local = threading.local()
 @contextmanager
 def exclusive(home: Path, *, timeout: float | None = None):
     """Block other processes at ~/.owlog/.lock. A nested call in this thread reenters."""
+    home_key = os.path.abspath(home) if IS_WINDOWS else None
     depth = getattr(_local, "depth", 0)
     if depth:
+        if IS_WINDOWS and _local.home_key != home_key:
+            raise OwlogError(Exit.PATH, "A nested Windows memory lock must use the same home.")
         _local.depth = depth + 1
         try:
             yield
@@ -34,7 +39,10 @@ def exclusive(home: Path, *, timeout: float | None = None):
         return
     if is_link_or_reparse(home):
         raise OwlogError(Exit.PATH, "OWLOG_HOME must not be a symlink.")
-    if not home.exists():
+    if IS_WINDOWS:
+        ensure_memory_home(home)
+        verify_memory_home(home)
+    elif not home.exists():
         home.mkdir(parents=True, exist_ok=True)
         if is_link_or_reparse(home) or not home.is_dir():
             raise OwlogError(Exit.PATH, "OWLOG_HOME must not be a symlink.")
@@ -62,10 +70,12 @@ def exclusive(home: Path, *, timeout: float | None = None):
             raise OwlogError(Exit.PATH, "Unable to acquire exclusive file lock.") from exc
         locked = True
         _local.depth = 1
+        _local.home_key = home_key
         try:
             yield
         finally:
             _local.depth = 0
+            del _local.home_key
             if locked:
                 release_file_lock(fd)
     finally:

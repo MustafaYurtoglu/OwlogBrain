@@ -111,6 +111,14 @@ Verify:
 
 ## 6. Security Checks
 
+### Private memory on NTFS
+
+Owlog creates new Windows memory homes with a protected DACL that grants the current user and SYSTEM inheritable full control. The directory must be a real path on fixed local NTFS. Keep its ancestors under trusted control. Network shares, reparse-point paths and filesystems without persistent NTFS ACLs are unsupported for private storage. An ordinary local user's access is the security boundary. The signed-in user's other processes, administrators and SYSTEM can still access the memory.
+
+Use `owlog --home <path> status` to inspect an existing home without changing its permissions. A secure existing home remains usable with its existing DACL. An insecure or unverifiable home is refused with a diagnostic. Owlog never automatically changes an existing DACL. If the owner approves migration, stop all Owlog writers, keep a private backup, and create an empty protected home. Copy only verified regular data files and directories without copying their security descriptors or following links. Preserve the directory structure and project IDs. Verify status and recall with `--home` and use explicit initialization from the registered checkout to update its pointer. Keep the old copy private and retain it until the owner approves its removal.
+
+The Windows ACL tests use disposable homes and check native descriptors and inheritance, SQLite journals and WAL files, atomic replacements, and reparse refusal. An independent standard-account test still needs to verify access is denied to another Windows user before shared-host support is declared. Project-side files and backups use the project's permissions.
+
 1. **Unprivileged NTFS junction refusal:**
    ```cmd
    mkdir "%OWLOG_TEST_ROOT%\real-home"

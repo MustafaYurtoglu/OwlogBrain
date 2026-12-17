@@ -32,6 +32,7 @@ from owlog.identity import path_project_id
 from owlog.lock import exclusive
 from owlog.paths import audit_file
 from owlog.platform_compat import (
+    IS_WINDOWS,
     is_link_or_reparse,
     open_nofollow_flags,
     path_is_within_or_equal,
@@ -41,7 +42,9 @@ from owlog.platform_compat import (
     windows_global_agent_paths,
     write_all,
 )
-from owlog.security import ensure_dir, refuse_symlinks_under_home, resolve_directory
+from owlog.security import (
+    ensure_dir, ensure_memory_home, refuse_symlinks_under_home, resolve_directory, verify_memory_home, verify_memory_path,
+)
 from owlog.stack import detect
 
 DESTINATIONS = {
@@ -223,6 +226,7 @@ def approve(home: Path, project: Path, *, digest: str, agent: str, decision: str
         "approved_at": _now(),
     }
     path = _approval_path(home, manifest["project_id"], manifest["digest"], agent)
+    verify_memory_path(home, path)
     ensure_dir(path.parent)
     _write_new(path, json.dumps(record, indent=2, sort_keys=True).encode("utf-8"))
     ensure_dir(home)
@@ -619,9 +623,12 @@ def _stage(home, project_id, owner, repo, commit_sha, skill_path, files, extra_f
         "inspection": "static text scan, not a safety guarantee",
     }
     directory = _quarantine_dir(home, project_id, digest)
+    ensure_memory_home(home)
+    verify_memory_path(home, directory)
     if directory.exists():
         raise OwlogError(Exit.PATH, "That digest is already quarantined.")
     partial = directory.with_name(f".partial-{digest[:16]}")
+    verify_memory_path(home, partial)
     if partial.exists():
         _remove_tree(partial)
     try:
@@ -832,6 +839,8 @@ def _load_manifest(home: Path, project_id: str, digest: str) -> dict:
     path = _quarantine_dir(home, project_id, digest) / "manifest.json"
     if is_link_or_reparse(path) or not path.is_file():
         raise OwlogError(Exit.PATH, "No quarantine exists for that digest and project.")
+    verify_memory_path(home, path)
+    verify_memory_home(path.parent)
     payload = json.loads(path.read_text(encoding="utf-8"))
     if payload.get("digest") != digest or payload.get("project_id") != project_id:
         raise OwlogError(Exit.PATH, "Quarantine manifest does not match the requested digest.")
@@ -1096,6 +1105,8 @@ def _read_inventory(home: Path, project_id: str) -> list[dict]:
         return []
     if is_link_or_reparse(path):
         raise OwlogError(Exit.PATH, "Refusing a symlinked inventory.")
+    if IS_WINDOWS:
+        verify_memory_path(home, path)
     payload = json.loads(path.read_text(encoding="utf-8"))
     skills = payload.get("skills")
     return skills if isinstance(skills, list) else []

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from contextlib import closing
+from functools import lru_cache
 from pathlib import Path
 
 from owlog.errors import Exit, OwlogError
 from owlog.lock import exclusive
 from owlog.markdown import Record
-from owlog.platform_compat import is_link_or_reparse, replace_with_retry, set_path_mode, sqlite_readonly_uri
+from owlog.platform_compat import IS_WINDOWS, is_link_or_reparse, replace_with_retry, set_path_mode, sqlite_readonly_uri
 from owlog.security import refuse_symlinks_under_home
 
 SCHEMA = """
@@ -67,8 +69,40 @@ def assert_fts5(connection: sqlite3.Connection) -> None:
 def connect_rw(path: Path) -> sqlite3.Connection:
     if is_link_or_reparse(path):
         raise OwlogError(Exit.PATH, "Refusing to open a symlink index.")
-    connection = sqlite3.connect(path)
+    connection = _connect(path)
     connection.row_factory = sqlite3.Row
+    return connection
+
+
+@lru_cache(maxsize=1)
+def _require_sqlite_memory_temp_store() -> None:
+    # SQLITE_TEMP_STORE=0 overrides PRAGMA temp_store, even if it reads back as MEMORY.
+    with closing(sqlite3.connect(":memory:")) as connection:
+        options = {row[0] for row in connection.execute("PRAGMA compile_options")}
+    if not options.intersection({"TEMP_STORE=1", "TEMP_STORE=2", "TEMP_STORE=3"}):
+        raise OwlogError(Exit.INDEX, "Cannot verify SQLite in-memory temporary storage. "
+                         "Use a Python sqlite3 build with memory temp storage enabled.")
+
+
+def _connect(path: Path, *, readonly: bool = False) -> sqlite3.Connection:
+    if IS_WINDOWS:
+        from owlog.windows_acl import verify_object
+
+        verify_object(path.parent)
+        verify_object(path, missing_ok=True)
+        for suffix in ("-journal", "-wal", "-shm"):
+            verify_object(path.with_name(path.name + suffix), missing_ok=True)
+        _require_sqlite_memory_temp_store()
+    if readonly:
+        connection = sqlite3.connect(sqlite_readonly_uri(path.resolve()), uri=True)
+    else:
+        connection = sqlite3.connect(path)
+    if IS_WINDOWS:
+        try:
+            connection.execute("PRAGMA temp_store=MEMORY")
+        except sqlite3.Error:
+            connection.close()
+            raise
     return connection
 
 
@@ -78,8 +112,7 @@ def open_reader(path: Path) -> sqlite3.Connection:
     if not path.exists():
         raise OwlogError(Exit.INDEX, "Index is missing. Run: owlog status --rebuild")
     try:
-        uri = sqlite_readonly_uri(path.resolve())
-        connection = sqlite3.connect(uri, uri=True)
+        connection = _connect(path, readonly=True)
     except (sqlite3.Error, OSError, ValueError) as exc:
         raise OwlogError(Exit.INDEX, "Index is corrupt. Run: owlog status --rebuild") from exc
     connection.row_factory = sqlite3.Row
@@ -126,7 +159,7 @@ def _rebuild(
         if is_link_or_reparse(tmp):
             raise OwlogError(Exit.PATH, "Refusing to remove a symlink temporary index.")
         tmp.unlink()
-    connection = sqlite3.connect(tmp)
+    connection = _connect(tmp)
     try:
         connection.row_factory = sqlite3.Row
         assert_fts5(connection)

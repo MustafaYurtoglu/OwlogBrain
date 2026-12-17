@@ -13,6 +13,7 @@ from pathlib import Path
 
 from owlog.errors import Exit, OwlogError
 from owlog.platform_compat import (
+    IS_WINDOWS,
     has_windows_unsafe_component,
     is_link_or_reparse,
     path_is_within_or_equal,
@@ -70,6 +71,7 @@ def default_home() -> Path:
     path = Path("~/.owlog").expanduser()
     if is_link_or_reparse(path):
         raise OwlogError(Exit.PATH, "OWLOG_HOME must not be a symlink.")
+    check_memory_home_path(path)
     return path.resolve(strict=False)
 
 
@@ -86,6 +88,7 @@ def resolve_home(raw: str | None) -> Path:
             raise OwlogError(Exit.PATH, problem)
     if is_link_or_reparse(path):
         raise OwlogError(Exit.PATH, "OWLOG_HOME must not be a symlink.")
+    check_memory_home_path(path)
     resolved = path.resolve(strict=False)
     problem = validate_absolute_root_path(resolved)
     if problem is not None:
@@ -137,10 +140,47 @@ def ensure_dir(path: Path) -> None:
     set_path_mode(path, 0o700)
 
 
+def check_memory_home_path(home: Path) -> None:
+    if IS_WINDOWS:
+        from owlog.windows_acl import check_home_path
+
+        check_home_path(Path(os.path.abspath(home)))
+
+
+def verify_memory_home(home: Path) -> None:
+    if IS_WINDOWS:
+        from owlog.windows_acl import verify_tree
+
+        verify_tree(home)
+
+
+def ensure_memory_home(home: Path) -> None:
+    if IS_WINDOWS:
+        from owlog.windows_acl import ensure_private_home
+
+        ensure_private_home(home)
+    else:
+        ensure_dir(home)
+
+
+def verify_memory_path(home: Path, target: Path) -> None:
+    """Check a private path used directly by a memory reader."""
+    refuse_symlinks_under_home(home, target)
+    if IS_WINDOWS:
+        from owlog.windows_acl import verify_object
+
+        check_memory_home_path(home)
+        verify_object(home, home=True, missing_ok=True)
+        current = target
+        while current != home:
+            verify_object(current, missing_ok=True)
+            current = current.parent
+
+
 def refuse_symlinks_under_home(home: Path, target: Path) -> None:
     """Reject a symlink/junction/reparse point at target or any component between home and target.
 
-    Parents of home are not inspected. On macOS /tmp is a symlink, and a
+    Parents of home are not inspected here. On macOS /tmp is a symlink, and a
     temporary home is allowed to live under it.
     """
     if is_link_or_reparse(home):

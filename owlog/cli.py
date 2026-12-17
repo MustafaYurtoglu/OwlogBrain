@@ -49,7 +49,7 @@ from owlog.platform_compat import IS_WINDOWS, is_link_or_reparse
 from owlog.policy import advise
 from owlog.profiles import by_name
 from owlog.search import recall
-from owlog.security import refuse_overlapping_home, resolve_home
+from owlog.security import refuse_overlapping_home, resolve_home, verify_memory_home
 from owlog.session import load_ids, reset as reset_session, store_ids
 from owlog.status import render as render_status
 from owlog.store import ensure_home, remember
@@ -166,6 +166,7 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             hook_home, _ = resolve_home_for_project(args.home, _requested(args.path))
+            verify_memory_home(hook_home)
             text = dispatch(
                 hook_home,
                 _requested(args.path),
@@ -195,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
 
             project_dir = _requested(args.path)
             disc_home, _ = resolve_home_for_project(args.home, project_dir)
+            verify_memory_home(disc_home)
             report = analyze(disc_home, project_dir, task=args.task, online=args.online,
                              categories=tuple(args.category), profile=args.profile, agent=args.agent)
             sys.stdout.write(render(report, as_json=args.as_json))
@@ -203,6 +205,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(AGENT_GUIDE)
             return Exit.OK
         home, home_source = _command_home(args)
+        verify_memory_home(home)
         if args.command == "resume":
             from owlog import resume as resume_cmd
 

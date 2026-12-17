@@ -35,7 +35,7 @@ Owlog Brain takes a **local-first, security-bounded** approach:
 
 ### Planned (Not Implemented Yet)
 
-- **Native Windows 11 & CI Validation (Phase 10.5.6):** Execute the pinned GitHub Actions `macos-latest` + `windows-latest` matrix and real Windows 11 unprivileged validation checklist before declaring production Windows support.
+- **Windows storage hardening (Phase 10.5.7):** Verify private NTFS storage across ordinary user accounts and close the remaining Windows path races.
 - **Minimalist Cross-Platform Desktop Application (Phase 11):** Planned for macOS and Windows after Phase 10.5 completes and after dedicated UI/UX, accessibility, desktop architecture, and testing skill review. Evaluates **Tauri + React + TypeScript** bundling the existing local-first Python engine so ordinary users require no terminal and no manual Python, Node.js, Rust, or developer-tool installs.
 
 ---
@@ -83,7 +83,7 @@ cd OwlogBrain
 python3 -B -m owlog --help
 ```
 
-**Windows (Command Prompt or PowerShell — native validation pending):**
+**Windows (Command Prompt or PowerShell):**
 ```cmd
 .\bin\owlog.cmd --help
 py -3 -B -m owlog --help
@@ -153,7 +153,7 @@ Use `--home /tmp/owlog-demo` (or `%TEMP%\owlog-demo` on Windows) while trying co
 | Platform | Python Matrix | Status | Verification Basis |
 | :--- | :--- | :--- | :--- |
 | **macOS** (Apple Silicon / Intel) | Python `3.12`, `3.13`, `3.14` | **Tested & verified** | Full regression suite verified natively on Python 3.12.8, 3.13.1, and 3.14.6 (`268` passed, `10` Windows-only skipped). |
-| **Windows 10 / 11** (64-bit) | Python `3.12`, `3.13`, `3.14` | **Implemented; native validation pending** | Core locking (`LockFileEx`), reparse/junction/ADS guards, launchers (`owlog.cmd`/`owlog.ps1`), and 10 native tests are implemented; real Windows 11 desktop and GitHub Actions `windows-latest` validation are scheduled next ([Windows 11 guide](docs/guides/windows-validation.md)). |
+| **Windows 10 / 11** (64-bit) | Python `3.12`, `3.13`, `3.14` | **Windows 11 foundation verified** | Native Windows 11 testing used Python 3.12.5. The Phase 10.5.6B baseline passed the hosted matrix. Private NTFS storage still requires shared-host verification ([Windows 11 guide](docs/guides/windows-validation.md)). |
 | **Linux** | Python `3.12`–`3.14` | **Best-effort** | POSIX primitives are compatible; Linux is not a mandatory release gate. |
 
 ---
@@ -166,7 +166,7 @@ Use `--home /tmp/owlog-demo` (or `%TEMP%\owlog-demo` on Windows) while trying co
 - **Offline by default:** Zero network sockets are opened unless `--online` is explicitly passed.
 - **Known platform limits:**
   - Same-user processes can read/write `~/.owlog` and local approval files.
-  - **Windows NTFS ACLs (open release blocker for shared multi-user Windows hosts):** `os.chmod` does not enforce owner-only NTFS DACLs; keep `OWLOG_HOME` inside a user-private profile directory on Windows.
+  - **Windows NTFS ACLs:** New homes use protected, inheritable DACLs on fixed local NTFS. Existing homes must pass verification without an ACL rewrite. Independent standard-account access tests remain a release gate for shared Windows hosts.
   - **Windows reparse-point TOCTOU:** Python `os.open` lacks `O_NOFOLLOW` on Windows, leaving a narrow check-then-use window between reparse inspection and file open.
   - **Cloud sync:** Syncing `~/.owlog` via iCloud, Dropbox, or OneDrive is unsupported because concurrent cloud sync can corrupt live SQLite files.
 
@@ -209,8 +209,7 @@ Owlog Brain has been evaluated both on deterministic local synthetic harnesses (
 
 ## Known Limitations
 
-- Native Windows 11 execution and GitHub Actions CI runs are pending Phase 10.5.6 validation.
-- Windows multi-user NTFS owner-only ACL enforcement is not yet implemented.
+- Windows private storage requires fixed local NTFS and trusted parent paths. Independent-account verification for shared Windows hosts is pending.
 - Desktop agent bundles and global MCP paths on Windows remain marked `unsupported`/`unverified` until natively tested.
 - Optional semantic retrieval (`experiments/semantic_pilot.py`) remains deferred; SQLite FTS5 + bounded lexical fallback is the production default.
 - Blocking OS DNS lookups (`socket.getaddrinfo`) during explicit `--online` calls do not honor socket timeouts on platforms without `SIGALRM`.
@@ -220,7 +219,7 @@ Owlog Brain has been evaluated both on deterministic local synthetic harnesses (
 ## Roadmap & Desktop Application Plan
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for the complete phase history and schedule:
-1. **Phase 10.5.6 (Next):** First real GitHub Actions `macos-latest` + `windows-latest` CI run and native Windows 11 desktop validation.
+1. **Phase 10.5.7:** Harden Windows private storage and verify independent-account access controls.
 2. **Phase 11 (Planned):** Minimalist cross-platform desktop application for macOS and Windows (evaluating **Tauri + React + TypeScript** bundling the local-first Python engine so ordinary users need no terminal or dev tools), preceded by formal UI/UX, accessibility, desktop architecture, and testing skill review.
 
 ---

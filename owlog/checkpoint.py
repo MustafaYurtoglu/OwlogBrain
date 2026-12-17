@@ -19,8 +19,9 @@ from owlog.identity import path_project_id, pointer_home_notice
 from owlog.git_fingerprint import git_facts as _git_facts, probe
 from owlog.lock import exclusive
 from owlog.paths import checkpoint_dir
-from owlog.platform_compat import is_link_or_reparse
+from owlog.platform_compat import IS_WINDOWS, is_link_or_reparse
 from owlog.security import (
+    verify_memory_path,
     RECORD_ID_RE,
     SECRET_MESSAGE,
     ensure_dir,
@@ -208,6 +209,8 @@ def history(home: Path, project: Path) -> dict:
         for path in sorted(items.glob("*.json"), reverse=True):
             if is_link_or_reparse(path) or not path.is_file():
                 continue
+            if IS_WINDOWS:
+                verify_memory_path(home, path)
             try:
                 payload = _read_json(path)
             except (OSError, ValueError, RecursionError):
@@ -446,6 +449,7 @@ def _pointer(home: Path, project_id: str) -> dict | None:
         return None
     if is_link_or_reparse(path) or not path.is_file():
         return {"invalid": True, "reasons": ["current checkpoint pointer is not a regular file"], "schema": "unknown"}
+    verify_memory_path(home, path)
     try:
         payload = _read_json(path)
     except (OSError, ValueError, RecursionError):
@@ -478,6 +482,7 @@ def _load_current(home: Path, project_id: str) -> dict | None:
             "schema": SCHEMA,
             "checkpoint_id": checkpoint_id,
         }
+    verify_memory_path(home, path)
     try:
         payload = _read_json(path)
     except (OSError, ValueError, RecursionError):

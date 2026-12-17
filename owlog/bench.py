@@ -10,7 +10,7 @@ from owlog.atomic import atomic_write
 from owlog.errors import Exit, OwlogError
 from owlog.paths import bench_file, context_file
 from owlog.platform_compat import is_link_or_reparse, max_rss, open_nofollow_flags, set_fd_mode, write_all
-from owlog.security import ensure_dir
+from owlog.security import ensure_memory_home, verify_memory_path
 
 
 def rss() -> tuple[int | None, str]:
@@ -41,7 +41,8 @@ def _record(home: Path, path: Path, payload: dict) -> None:
     line["cached_tokens"] = "unobservable"
     line["reasoning_tokens"] = "unobservable"
     line["subscription_usage"] = "unobservable"
-    ensure_dir(home)
+    ensure_memory_home(home)
+    verify_memory_path(home, path)
     encoded = (json.dumps(line, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
     if is_link_or_reparse(path):
         raise OwlogError(Exit.PATH, "Refusing a symlinked benchmark log.")

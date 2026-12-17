@@ -11,13 +11,14 @@ from owlog.errors import Exit, OwlogError
 from owlog.lock import exclusive
 from owlog.paths import audit_file
 from owlog.platform_compat import (
+    IS_WINDOWS,
     is_link_or_reparse,
     is_symlink_open_error,
     open_nofollow_flags,
     read_tail_byte,
     set_fd_mode,
 )
-from owlog.security import ensure_dir, looks_like_credential, refuse_symlinks_under_home
+from owlog.security import ensure_dir, looks_like_credential, refuse_symlinks_under_home, verify_memory_path
 
 
 def append(
@@ -58,6 +59,8 @@ def confirmed_ids(home: Path) -> set[str]:
         raise OwlogError(Exit.PATH, "Refusing a symlinked audit log.")
     if not path.exists():
         return set()
+    if IS_WINDOWS:
+        verify_memory_path(home, path)
     found: set[str] = set()
     with path.open("rb") as handle:
         for raw in handle:

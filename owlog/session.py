@@ -11,7 +11,7 @@ from owlog.errors import Exit, OwlogError
 from owlog.lock import exclusive
 from owlog.paths import session_file, sessions_root
 from owlog.platform_compat import is_link_or_reparse
-from owlog.security import ensure_dir, refuse_symlinks_under_home
+from owlog.security import ensure_dir, refuse_symlinks_under_home, verify_memory_path
 
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -65,7 +65,7 @@ def _checked(home: Path, session_id: str) -> Path:
     if is_link_or_reparse(path):
         raise OwlogError(Exit.PATH, "Refusing a symlinked session file.")
     if home.exists():
-        refuse_symlinks_under_home(home, path if path.exists() else path.parent)
+        verify_memory_path(home, path if path.exists() else path.parent)
     return path
 
 

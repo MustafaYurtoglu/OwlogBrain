@@ -17,15 +17,17 @@ from owlog.index import upsert
 from owlog.lock import exclusive
 from owlog.markdown import Record, content_hash, make_record, parse, render, validate_new
 from owlog.paths import config_file, global_db, global_memory, project_db, project_memory, projects_root
-from owlog.platform_compat import is_link_or_reparse
+from owlog.platform_compat import IS_WINDOWS, is_link_or_reparse
 from owlog.security import (
     RECORD_ID_RE,
     SECRET_MESSAGE,
     ensure_dir,
+    ensure_memory_home,
     looks_like_credential,
     refuse_symlinks_under_home,
     require_record_id,
     safe_child,
+    verify_memory_path,
 )
 
 
@@ -48,7 +50,7 @@ class RememberResult:
 def ensure_home(home: Path) -> None:
     if is_link_or_reparse(home):
         raise OwlogError(Exit.PATH, "OWLOG_HOME must not be a symlink.")
-    ensure_dir(home)
+    ensure_memory_home(home)
     with exclusive(home):
         _ensure_home(home)
 
@@ -243,7 +245,9 @@ def read_memory(memory: Path, scope: str, audited: set[str], *, home: Path | Non
     temps: list[str] = []
     observed: list[Record] = []
     if home is not None:
-        refuse_symlinks_under_home(home, memory)
+        verify_memory_path(home, memory)
+    elif IS_WINDOWS:
+        verify_memory_path(memory, memory)
     elif is_link_or_reparse(memory):
         raise OwlogError(Exit.PATH, "Refusing a symlinked memory directory.")
     if not memory.exists():
@@ -264,6 +268,10 @@ def read_memory(memory: Path, scope: str, audited: set[str], *, home: Path | Non
         if not RECORD_ID_RE.fullmatch(stem):
             ignored.append((name, "schema"))
             continue
+        if IS_WINDOWS:
+            from owlog.windows_acl import verify_object
+
+            verify_object(entry, missing_ok=True)
         try:
             text = entry.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
@@ -295,6 +303,8 @@ def load_record(memory: Path, scope: str, record_id: str) -> Record | None:
     path = safe_child(memory, f"{record_id}.md")
     if not path.is_file() or is_link_or_reparse(path):
         return None
+    if IS_WINDOWS:
+        verify_memory_path(memory, path)
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError):

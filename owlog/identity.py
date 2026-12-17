@@ -28,6 +28,7 @@ from owlog.platform_compat import (
     validate_absolute_root_path,
 )
 from owlog.security import (
+    check_memory_home_path,
     default_home,
     ensure_dir,
     refuse_overlapping_home,
@@ -35,6 +36,7 @@ from owlog.security import (
     require_project_id,
     resolve_directory,
     resolve_home,
+    verify_memory_path,
 )
 
 
@@ -111,6 +113,9 @@ def init_project(
     share_with: str | None,
     stamp: str,
 ) -> InitResult:
+    if IS_WINDOWS:
+        resolved, _ = resolve_directory(directory)
+        refuse_overlapping_home(resolved, home)
     with exclusive(home):
         return _init_project(home, directory, share_with=share_with, stamp=stamp)
 
@@ -267,7 +272,7 @@ def list_registrations(home: Path) -> list[Registration]:
 def load_registration(home: Path, project_id: str) -> Registration:
     require_project_id(project_id)
     path = _registration_path(home, project_id)
-    refuse_symlinks_under_home(home, path)
+    verify_memory_path(home, path)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         raw_paths = data["paths"]
@@ -320,6 +325,10 @@ def _verified_pointer_home(project: Path, pointer_id: str, raw_home: str) -> Pat
         or is_link_or_reparse(candidate)
         or validate_absolute_root_path(raw_home) is not None
     ):
+        return None
+    try:
+        check_memory_home_path(candidate)
+    except OwlogError:
         return None
     resolved_home = candidate.resolve(strict=False)
     if resolved_home == Path(resolved_home.anchor) or is_link_or_reparse(resolved_home):
