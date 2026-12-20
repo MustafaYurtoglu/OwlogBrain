@@ -54,11 +54,156 @@ jobs:
           print('Python:', sys.version.split()[0], 'SQLite:', sqlite3.sqlite_version, 'FTS5+fts5vocab: OK')
           "
 
+      - name: Diagnose Windows runner ancestor trust (read-only)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $DiagScript = @'
+          import os
+          from pathlib import Path
+          from owlog import windows_acl as acl
+
+          user = acl.current_user_sid()
+          well_known = {
+              acl._SYSTEM: "SYSTEM (trusted)",
+              acl._ADMINS: "Administrators (trusted)",
+              acl._TRUSTED_INSTALLER: "TrustedInstaller (trusted)",
+              acl._OWNER_RIGHTS: "OWNER_RIGHTS",
+              "S-1-1-0": "Everyone (untrusted)",
+              "S-1-5-11": "Authenticated Users (untrusted)",
+              "S-1-5-32-545": "Users (untrusted)",
+              "S-1-5-4": "INTERACTIVE (untrusted)",
+          }
+
+          def classify(sid: str) -> str:
+              if sid == user:
+                  return "current-user (trusted)"
+              if sid in well_known:
+                  return well_known[sid]
+              if sid.startswith("S-1-5-21-"):
+                  rid = sid.rsplit("-", 1)[-1]
+                  return f"account-RID-{rid} (untrusted)"
+              if sid.startswith("S-1-5-80-"):
+                  return "NT-SERVICE (untrusted)"
+              if sid.startswith("S-1-15-"):
+                  return "AppContainer-or-Capability (untrusted)"
+              prefix = "-".join(sid.split("-")[:3])
+              return f"other-prefix-{prefix} (untrusted)"
+
+          profile_raw = os.environ.get("USERPROFILE", "")
+          profile_dir = Path(os.path.abspath(profile_raw)) if profile_raw else None
+
+          for label, raw in (
+              ("RUNNER_TEMP", os.environ.get("RUNNER_TEMP", "")),
+              ("LOCALAPPDATA", os.environ.get("LOCALAPPDATA", "")),
+              ("TEMP", os.environ.get("TEMP", "")),
+          ):
+              if not raw:
+                  print(f"[{label}] unset")
+                  continue
+              root = Path(os.path.abspath(raw))
+              print(f"[{label}] drive={root.anchor} depth={len(root.parents)}")
+              for cur in (root, *root.parents):
+                  name = "<USERPROFILE>" if (profile_dir is not None and cur == profile_dir) else (cur.name or cur.anchor)
+                  try:
+                      with acl._open_acl_handle(cur, missing_ok=True) as entry:
+                          if entry is None:
+                              print(f"  {name}: missing")
+                              continue
+                          handle, _is_dir = entry
+                          owner, dacl, desc = acl._ptr(), acl._ptr(), acl._ptr()
+                          code = acl._get_security(
+                              handle, 1, 5, acl.c.byref(owner), None, acl.c.byref(dacl), None, acl.c.byref(desc)
+                          )
+                          if code:
+                              print(f"  {name}: GetSecurityInfo-error={code}")
+                              continue
+                          try:
+                              owner_cls = classify(acl._sid_string(owner)) if owner else "NULL (untrusted)"
+                              unsafe_masks = []
+                              if dacl:
+                                  size = acl._AclSizeInfo()
+                                  if acl._acl_info(dacl, acl.c.byref(size), acl.c.sizeof(size), 2):
+                                      trusted_sids = {user, acl._SYSTEM, acl._ADMINS, acl._TRUSTED_INSTALLER, acl._OWNER_RIGHTS}
+                                      for idx in range(size.count):
+                                          addr, ace_type, _flags, ace_size = acl._read_ace_header(dacl, idx)
+                                          if ace_type == acl._ACCESS_ALLOWED_ACE and ace_size >= acl.c.sizeof(acl._AllowAce):
+                                              ace = acl._AllowAce.from_address(addr.value)
+                                              if not (ace.flags & acl._INHERIT_ONLY_ACE):
+                                                  sid = acl._sid_string(acl._ptr(addr.value + acl._AllowAce.sid_start.offset))
+                                                  if sid not in trusted_sids and (ace.mask & acl._ANCESTOR_UNSAFE_MASK):
+                                                      unsafe_masks.append(f"{classify(sid)}:0x{ace.mask:08x}")
+                              try:
+                                  acl._verify_ancestor_acl(handle, cur)
+                                  verdict = "TRUSTED"
+                              except Exception as exc:
+                                  verdict = f"REFUSED ({exc})"
+                              extra = f" unsafe_aces={unsafe_masks}" if unsafe_masks else ""
+                              print(f"  {name}: owner={owner_cls} verdict={verdict}{extra}")
+                          finally:
+                              acl._free(desc)
+                  except Exception as exc:
+                      print(f"  {name}: error={exc}")
+          '@
+          $DiagScript | python -B -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Prepare verified private Windows CI test root
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not $env:LOCALAPPDATA) {
+            throw "LOCALAPPDATA is not set; cannot create verified private Windows CI test root."
+          }
+          $Leaf = "owlog-ci-$($env:GITHUB_RUN_ID)-$($env:GITHUB_RUN_ATTEMPT)-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+          $CiRoot = Join-Path $env:LOCALAPPDATA $Leaf
+          if (Test-Path -LiteralPath $CiRoot) {
+            throw "Refusing to reuse pre-existing CI test directory: $Leaf"
+          }
+          $PrepScript = @'
+          import sys
+          from pathlib import Path
+          from owlog import windows_acl as acl
+
+          root = Path(sys.argv[1])
+          acl.check_home_path(root)
+          acl.verify_ancestors(root)
+          acl.ensure_private_home(root)
+          tmp_dir = root / "tmp"
+          acl.ensure_private_home(tmp_dir)
+          acl.verify_object(root, home=True, protected=True)
+          acl.verify_object(tmp_dir, home=True, protected=True)
+          print("Verified private Windows CI root ready:", root.name)
+          '@
+          $PrepScript | python -B - "$CiRoot"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to establish a verified private Windows CI test root under LOCALAPPDATA."
+          }
+          $CiTmp = Join-Path $CiRoot "tmp"
+          $CiUnused = Join-Path $CiRoot "owlog-ci-unused-default"
+          [System.IO.File]::AppendAllLines(
+            $env:GITHUB_ENV,
+            [string[]]@(
+              "OWLOG_CI_ROOT=$CiRoot",
+              "OWLOG_CI_TMP=$CiTmp",
+              "OWLOG_CI_UNUSED_HOME=$CiUnused",
+              "TEMP=$CiTmp",
+              "TMP=$CiTmp"
+            )
+          )
+
       - name: Verify CLI startup with isolated temporary home
         shell: bash
         run: |
+          if [ -n "${OWLOG_CI_TMP:-}" ]; then
+            export TEMP="${OWLOG_CI_TMP}"
+            export TMP="${OWLOG_CI_TMP}"
+          fi
+          STARTUP_BASE="${OWLOG_CI_ROOT:-${RUNNER_TEMP}}"
           python -B -m owlog --help > /dev/null
-          python -B -m owlog --home "${RUNNER_TEMP}/owlog-startup-home" status
+          python -B -m owlog --home "${STARTUP_BASE}/owlog-startup-home" status
 
       - name: Smoke-test native macOS launcher
         if: runner.os == 'macOS'
@@ -79,10 +224,13 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $SmokeHome = Join-Path $env:RUNNER_TEMP "owlog-smoke-win-home"
-          $SmokeProj = Join-Path $env:RUNNER_TEMP "owlog smoke win"
-          if (Test-Path $SmokeHome) { Remove-Item -Recurse -Force $SmokeHome }
-          if (Test-Path $SmokeProj) { Remove-Item -Recurse -Force $SmokeProj }
+          if (-not $env:OWLOG_CI_ROOT) {
+            throw "OWLOG_CI_ROOT is not set."
+          }
+          $SmokeHome = Join-Path $env:OWLOG_CI_ROOT "owlog-smoke-win-home"
+          $SmokeProj = Join-Path $env:OWLOG_CI_ROOT "owlog smoke win"
+          if (Test-Path -LiteralPath $SmokeHome) { Remove-Item -LiteralPath $SmokeHome -Recurse -Force }
+          if (Test-Path -LiteralPath $SmokeProj) { Remove-Item -LiteralPath $SmokeProj -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $SmokeProj | Out-Null
 
           cmd.exe /d /c ".\bin\owlog.cmd" --home "$SmokeHome" init --path "$SmokeProj"
@@ -99,7 +247,29 @@ jobs:
 
       - name: Run complete test suite
         shell: bash
-        env:
-          OWLOG_HOME: ${{ runner.temp }}/owlog-ci-unused-default
         run: |
+          if [ -n "${OWLOG_CI_TMP:-}" ]; then
+            export TEMP="${OWLOG_CI_TMP}"
+            export TMP="${OWLOG_CI_TMP}"
+          fi
+          export OWLOG_HOME="${OWLOG_CI_UNUSED_HOME:-${RUNNER_TEMP}/owlog-ci-unused-default}"
           python -B -m unittest discover -s tests -v
+
+      - name: Clean up disposable Windows CI test root
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not $env:OWLOG_CI_ROOT -or -not $env:LOCALAPPDATA) {
+            exit 0
+          }
+          $Root = [System.IO.Path]::GetFullPath($env:OWLOG_CI_ROOT)
+          $Parent = [System.IO.Path]::GetFullPath((Split-Path -Parent $Root))
+          $ExpectedParent = [System.IO.Path]::GetFullPath($env:LOCALAPPDATA)
+          $Leaf = Split-Path -Leaf $Root
+          if ($Parent -ine $ExpectedParent -or $Leaf -notmatch '^owlog-ci-[0-9]+-[0-9]+-[0-9a-f]{8}$') {
+            throw "Refusing to delete unexpected path: $Leaf"
+          }
+          if (Test-Path -LiteralPath $Root) {
+            Remove-Item -LiteralPath $Root -Recurse -Force
+          }

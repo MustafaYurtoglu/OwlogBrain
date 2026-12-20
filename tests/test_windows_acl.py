@@ -513,6 +513,14 @@ print("continued with the wrong security context", flush=True)
                     acl.verify_ancestors(safe_parent / "home")
             self.assertEqual(real_sid_string, acl._sid_string)
 
+            # Drive-root diagnostic must display the drive anchor (never an empty label).
+            root_path = Path(base.anchor)
+            err = acl._insecure(root_path, "an ancestor directory is not owned by the current user or system")
+            self.assertIn(f"for {root_path.anchor}:", err.message)
+            ext_root = Path(acl._DOS_PREFIX + root_path.anchor)
+            ext_err = acl._insecure(ext_root, "an ancestor directory is not owned by the current user or system")
+            self.assertIn(f"for {root_path.anchor}:", ext_err.message)
+
             # Unsupported ACE type (e.g. ACCESS_ALLOWED_CALLBACK_ACE_TYPE = 9) fails closed.
             real_read_ace = acl._read_ace_header
 

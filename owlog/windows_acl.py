@@ -278,7 +278,8 @@ def _unverified(code: int | None = None) -> OwlogError:
 
 
 def _insecure(path: Path, reason: str) -> OwlogError:
-    return OwlogError(Exit.PATH, f"Insecure Windows memory ACL for {path.name}: {reason}. "
+    label = path.name or path.anchor.removeprefix(_DOS_PREFIX) or str(path)
+    return OwlogError(Exit.PATH, f"Insecure Windows memory ACL for {label}: {reason}. "
                       "Owlog did not change permissions. Review the Windows validation guide for migration.")
 
 
