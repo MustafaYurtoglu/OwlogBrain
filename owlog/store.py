@@ -24,6 +24,7 @@ from owlog.security import (
     ensure_dir,
     ensure_memory_home,
     looks_like_credential,
+    open_verified_read,
     refuse_symlinks_under_home,
     require_record_id,
     safe_child,
@@ -65,14 +66,15 @@ def _ensure_home(home: Path) -> None:
         if is_link_or_reparse(path):
             raise OwlogError(Exit.PATH, "Refusing a symlinked owlog.json.")
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            with open_verified_read(home, path) as stream:
+                data = json.loads(stream.read().decode("utf-8"))
             version = data["schema_version"]
-        except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
+        except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError) as exc:
             raise OwlogError(Exit.PATH, "owlog.json is unreadable.") from exc
         if version != 1:
             raise OwlogError(Exit.USAGE, "This owlog home uses a newer schema than this CLI.")
     else:
-        atomic_write(path, b'{"schema_version": 1}\n', mode=0o600)
+        atomic_write(path, b'{"schema_version": 1}\n', mode=0o600, verify_home=home)
     db = global_db(home)
     refuse_symlinks_under_home(home, db if db.exists() else db.parent)
     if not db.exists():
@@ -205,7 +207,7 @@ def _remember(
         files=validated_files,
     )
     filename = f"{record.id}.md"
-    atomic_create(safe_child(memory, filename), render(record).encode("utf-8"), mode=0o600)
+    atomic_create(safe_child(memory, filename), render(record).encode("utf-8"), mode=0o600, verify_home=home)
     # Confirm the new record before retiring the old one. A crash in between
     # leaves both active, which status --rebuild can still see.
     audit_append(
@@ -220,7 +222,7 @@ def _remember(
     )
     retired = old.with_valid_to(stamp) if old is not None else None
     if retired is not None:
-        atomic_write(safe_child(memory, f"{retired.id}.md"), render(retired).encode("utf-8"), mode=0o600)
+        atomic_write(safe_child(memory, f"{retired.id}.md"), render(retired).encode("utf-8"), mode=0o600, verify_home=home)
     db = _db_path(home, scope, project_id)
     refuse_symlinks_under_home(home, db if db.exists() else db.parent)
     try:
@@ -268,12 +270,10 @@ def read_memory(memory: Path, scope: str, audited: set[str], *, home: Path | Non
         if not RECORD_ID_RE.fullmatch(stem):
             ignored.append((name, "schema"))
             continue
-        if IS_WINDOWS:
-            from owlog.windows_acl import verify_object
-
-            verify_object(entry, missing_ok=True)
+        verify_root = home if home is not None else memory
         try:
-            text = entry.read_text(encoding="utf-8")
+            with open_verified_read(verify_root, entry) as stream:
+                text = stream.read().decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
         except (OSError, UnicodeError):
             ignored.append((name, "schema"))
             continue
@@ -306,7 +306,8 @@ def load_record(memory: Path, scope: str, record_id: str) -> Record | None:
     if IS_WINDOWS:
         verify_memory_path(memory, path)
     try:
-        text = path.read_text(encoding="utf-8")
+        with open_verified_read(memory, path) as stream:
+            text = stream.read().decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     except (OSError, UnicodeError):
         return None
     record = parse(text)

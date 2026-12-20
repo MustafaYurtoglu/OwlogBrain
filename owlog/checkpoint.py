@@ -26,6 +26,7 @@ from owlog.security import (
     SECRET_MESSAGE,
     ensure_dir,
     looks_like_credential,
+    open_verified_read,
     refuse_overlapping_home,
     refuse_symlinks_under_home,
     resolve_directory,
@@ -139,7 +140,7 @@ def save(
         _clear_partials(directory)
         blob = json.dumps(record, indent=2, sort_keys=True).encode("utf-8")
         target = items / f"{record['checkpoint_id']}.json"
-        atomic_create(target, blob)
+        atomic_create(target, blob, verify_home=home)
         atomic_write(
             directory / "current.json",
             json.dumps(
@@ -147,6 +148,7 @@ def save(
                 indent=2,
                 sort_keys=True,
             ).encode("utf-8"),
+            verify_home=home,
         )
         _retain(items, record["checkpoint_id"])
         ensure_dir(home)
@@ -206,13 +208,12 @@ def history(home: Path, project: Path) -> dict:
     items = checkpoint_dir(home, project_id) / "items"
     refuse_symlinks_under_home(home, items)
     if items.is_dir():
+        verify_memory_path(home, items)
         for path in sorted(items.glob("*.json"), reverse=True):
             if is_link_or_reparse(path) or not path.is_file():
                 continue
-            if IS_WINDOWS:
-                verify_memory_path(home, path)
             try:
-                payload = _read_json(path)
+                payload = _read_json(path, home=home)
             except (OSError, ValueError, RecursionError):
                 rows.append({"checkpoint_id": path.stem, "schema": "invalid", "current": False})
                 continue
@@ -451,7 +452,7 @@ def _pointer(home: Path, project_id: str) -> dict | None:
         return {"invalid": True, "reasons": ["current checkpoint pointer is not a regular file"], "schema": "unknown"}
     verify_memory_path(home, path)
     try:
-        payload = _read_json(path)
+        payload = _read_json(path, home=home)
     except (OSError, ValueError, RecursionError):
         return {"invalid": True, "reasons": ["current checkpoint pointer is not valid JSON"], "schema": "unknown"}
     if not isinstance(payload, dict) or payload.get("schema") != SCHEMA:
@@ -484,7 +485,7 @@ def _load_current(home: Path, project_id: str) -> dict | None:
         }
     verify_memory_path(home, path)
     try:
-        payload = _read_json(path)
+        payload = _read_json(path, home=home)
     except (OSError, ValueError, RecursionError):
         return {
             "invalid": True,
@@ -507,9 +508,13 @@ def _load_current(home: Path, project_id: str) -> dict | None:
     return payload
 
 
-def _read_json(path: Path):
-    with path.open("rb") as stream:
-        content = stream.read(32_769)
+def _read_json(path: Path, *, home: Path | None = None):
+    if home is not None:
+        with open_verified_read(home, path) as stream:
+            content = stream.read(32_769)
+    else:
+        with path.open("rb") as stream:
+            content = stream.read(32_769)
     if len(content) > 32_768:
         raise ValueError("Checkpoint data exceeds the storage cap.")
     return json.loads(content)

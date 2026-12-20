@@ -18,7 +18,14 @@ from owlog.platform_compat import (
     read_tail_byte,
     set_fd_mode,
 )
-from owlog.security import ensure_dir, looks_like_credential, refuse_symlinks_under_home, verify_memory_path
+from owlog.security import (
+    ensure_dir,
+    looks_like_credential,
+    open_verified_read,
+    refuse_symlinks_under_home,
+    verify_memory_path,
+    verify_open_file_fd,
+)
 
 
 def append(
@@ -59,23 +66,25 @@ def confirmed_ids(home: Path) -> set[str]:
         raise OwlogError(Exit.PATH, "Refusing a symlinked audit log.")
     if not path.exists():
         return set()
-    if IS_WINDOWS:
-        verify_memory_path(home, path)
+    verify_memory_path(home, path)
     found: set[str] = set()
-    with path.open("rb") as handle:
-        for raw in handle:
-            raw = raw.strip()
-            if not raw:
-                continue
-            try:
-                item = json.loads(raw)
-            except (json.JSONDecodeError, UnicodeError):
-                continue
-            if not isinstance(item, dict) or item.get("command") != "remember" or item.get("exit_code") != 0:
-                continue
-            record_id = item.get("record_id")
-            if isinstance(record_id, str):
-                found.add(record_id)
+    try:
+        with open_verified_read(home, path) as handle:
+            for raw in handle:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    item = json.loads(raw)
+                except (json.JSONDecodeError, UnicodeError):
+                    continue
+                if not isinstance(item, dict) or item.get("command") != "remember" or item.get("exit_code") != 0:
+                    continue
+                record_id = item.get("record_id")
+                if isinstance(record_id, str):
+                    found.add(record_id)
+    except FileNotFoundError:
+        return set()
     return found
 
 
@@ -85,6 +94,7 @@ def _append_line(home: Path, encoded: bytes) -> None:
     refuse_symlinks_under_home(home, path)
     if is_link_or_reparse(path):
         raise OwlogError(Exit.PATH, "Refusing a symlinked audit log.")
+    # Append-only open (never O_TRUNC) so post-open verification runs before any write.
     flags = open_nofollow_flags(os.O_APPEND | os.O_CREAT | os.O_RDWR)
     try:
         fd = os.open(path, flags, 0o600)
@@ -92,7 +102,9 @@ def _append_line(home: Path, encoded: bytes) -> None:
         if is_symlink_open_error(exc):
             raise OwlogError(Exit.PATH, "Refusing a symlinked audit log.") from exc
         raise OwlogError(Exit.INDEX, "The audit log could not be opened.") from exc
+    # Single-owner descriptor: closefd=False keeps fd ownership in this try/finally.
     try:
+        verify_open_file_fd(fd, path, home=home)
         set_fd_mode(fd, 0o600)
         size = os.fstat(fd).st_size
         with os.fdopen(fd, "ab", closefd=False) as stream:

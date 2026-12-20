@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -464,3 +465,193 @@ print("continued with the wrong security context", flush=True)
             with self.assertRaisesRegex(OwlogError, "symlink"):
                 verify_object(link)
             self.assertEqual(outside.read_bytes(), b"outside")
+
+    def test_untrusted_ancestor_permissions_and_ownership_refused(self) -> None:
+        acl = windows_acl
+        user = current_user_sid()
+        # Each SDDL grants an untrusted principal (BUILTIN\Users) a destructive/control right on parent.
+        unsafe_sddls = (
+            ("delete", f"O:{user}D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;;SD;;;BU)"),
+            ("delete-child", f"O:{user}D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;;0x00000040;;;BU)"),
+            ("write-dac", f"O:{user}D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;;WD;;;BU)"),
+            ("write-owner", f"O:{user}D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;;WO;;;BU)"),
+            ("generic-write", f"O:{user}D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;;GW;;;BU)"),
+            ("generic-all", f"O:{user}D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;;GA;;;BU)"),
+            # Deny ACE must NEVER cancel a dangerous allow ACE for the same principal.
+            ("deny-plus-allow-delete", f"O:{user}D:P(D;;SD;;;BU)(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;;SD;;;BU)"),
+        )
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw).resolve()
+            for label, sddl in unsafe_sddls:
+                with self.subTest(case=label):
+                    parent = base / f"parent-{label}"
+                    _make_directory(parent, sddl)
+                    home = parent / "home"
+                    with self.assertRaisesRegex(OwlogError, "ancestor directory grants destructive"):
+                        ensure_private_home(home)
+                    self.assertFalse(home.exists())
+
+            # Inherit-only (IO) modify ACE on an ancestor does not grant effective access to the ancestor itself
+            # and is not inherited by our protected home creation.
+            io_parent = base / "parent-io-only"
+            _make_directory(
+                io_parent,
+                f"O:{user}D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;OICIIO;FA;;;BU)",
+            )
+            io_home = io_parent / "nested" / "home"
+            ensure_private_home(io_home)
+            self.assertTrue(verify_object(io_home, home=True, protected=True))
+            # Newly created intermediate directory also received a protected DACL without inheriting BU.
+            self.assertTrue(verify_object(io_parent / "nested", home=True, protected=True))
+
+            # Untrusted ancestor owner is refused (even if DACL looks clean).
+            safe_parent = base / "safe-parent"
+            ensure_private_home(safe_parent)
+            real_sid_string = acl._sid_string
+            with patch.object(acl, "_sid_string", side_effect=lambda ptr: "S-1-5-21-1-2-3-9999"):
+                with self.assertRaisesRegex(OwlogError, "not owned by the current user or system"):
+                    acl.verify_ancestors(safe_parent / "home")
+            self.assertEqual(real_sid_string, acl._sid_string)
+
+            # Unsupported ACE type (e.g. ACCESS_ALLOWED_CALLBACK_ACE_TYPE = 9) fails closed.
+            real_read_ace = acl._read_ace_header
+
+            def inject_callback_ace(dacl, index):
+                addr, _ace_type, flags, size = real_read_ace(dacl, index)
+                return addr, 9, flags, size
+
+            with patch.object(acl, "_read_ace_header", side_effect=inject_callback_ace):
+                with self.assertRaisesRegex(OwlogError, "Cannot verify Windows memory ACL protection"):
+                    acl.verify_ancestors(safe_parent / "home")
+
+    def test_handle_relative_parent_creation_closes_all_handles_and_refuses_raced_junction(self) -> None:
+        acl = windows_acl
+        active: set[int] = set()
+        open_count = [0]
+        close_count = [0]
+        real_open_or_create = acl._open_or_create_relative_dir
+        real_close = acl._close
+
+        def track_create(parent_handle, leaf, descriptor):
+            handle, created = real_open_or_create(parent_handle, leaf, descriptor)
+            val = handle.value
+            self.assertNotIn(val, active)
+            active.add(val)
+            open_count[0] += 1
+            return handle, created
+
+        def track_close(handle):
+            val = handle.value if hasattr(handle, "value") else handle
+            if val in active:
+                active.remove(val)
+                close_count[0] += 1
+            return real_close(handle)
+
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw).resolve()
+            nested = base / "a" / "b" / "home"
+            with (
+                patch.object(acl, "_open_or_create_relative_dir", side_effect=track_create),
+                patch.object(acl, "_close", side_effect=track_close),
+            ):
+                ensure_private_home(nested)
+            self.assertEqual(open_count[0], 3)
+            self.assertEqual(close_count[0], 3)
+            self.assertEqual(active, set())
+
+            # Simulate failure mid-chain: every already-opened child handle is still closed exactly once.
+            active.clear()
+            open_count[0] = 0
+            close_count[0] = 0
+            nested_fail = base / "x" / "y" / "home"
+            calls = [0]
+
+            def fail_second(parent_handle, leaf, descriptor):
+                calls[0] += 1
+                if calls[0] == 2:
+                    raise OSError(5, "Access denied")
+                return track_create(parent_handle, leaf, descriptor)
+
+            with (
+                patch.object(acl, "_open_or_create_relative_dir", side_effect=fail_second),
+                patch.object(acl, "_close", side_effect=track_close),
+            ):
+                with self.assertRaises(OwlogError):
+                    ensure_private_home(nested_fail)
+            self.assertEqual(open_count[0], 1)
+            self.assertEqual(close_count[0], 1)
+            self.assertEqual(active, set())
+
+            # Pre-existing junction at an intermediate segment is refused without modifying outside target.
+            outside = base / "outside-target"
+            outside.mkdir()
+            junc_root = base / "junc-root"
+            junc_root.mkdir()
+            make_windows_junction(junc_root / "mid", outside)
+            with self.assertRaisesRegex(OwlogError, "reparse point|junction"):
+                ensure_private_home(junc_root / "mid" / "home")
+            self.assertEqual(list(outside.iterdir()), [])
+
+    def test_post_open_fd_verification_blocks_insecure_or_misdirected_fd_and_closes_once(self) -> None:
+        acl = windows_acl
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw).resolve()
+            home = base / "private"
+            ensure_private_home(home)
+            good = home / "note.md"
+            atomic_create(good, b"safe", verify_home=home)
+
+            # 1. Post-open verification succeeds on valid open fd and never closes borrowed handle.
+            fd = os.open(good, os.O_RDONLY | os.O_BINARY)
+            try:
+                acl.verify_open_fd(fd, good, home=home)
+                # fd must still be open and readable after verify_open_fd!
+                self.assertEqual(os.read(fd, 16), b"safe")
+            finally:
+                os.close(fd)
+
+            # 2. Misdirected path identity is rejected on open fd.
+            other = home / "other.md"
+            atomic_create(other, b"other", verify_home=home)
+            fd = os.open(good, os.O_RDONLY | os.O_BINARY)
+            try:
+                with patch.object(acl, "_dos_path", return_value=acl._DOS_PREFIX + str(other)):
+                    with self.assertRaisesRegex(OwlogError, "unexpected path"):
+                        acl.verify_open_fd(fd, good, home=home)
+            finally:
+                os.close(fd)
+
+            # 3. Lock open refuses before acquiring lock and closes fd cleanly once when post-open verify fails.
+            closed_fds: list[int] = []
+            real_os_close = os.close
+
+            def track_os_close(descriptor):
+                closed_fds.append(descriptor)
+                return real_os_close(descriptor)
+
+            with (
+                patch("owlog.lock.verify_open_file_fd", side_effect=OwlogError(Exit.PATH, "bad fd")),
+                patch("owlog.lock.acquire_file_lock") as lock_mock,
+                patch("owlog.lock.os.close", side_effect=track_os_close),
+            ):
+                with self.assertRaisesRegex(OwlogError, "bad fd"):
+                    with exclusive(home):
+                        self.fail("Must not enter lock after post-open verification failure.")
+                lock_mock.assert_not_called()
+            self.assertEqual(len(closed_fds), 1)
+
+            # 4. atomic_write cleans up temp file and closes fd once if post-open verification fails before write.
+            closed_fds.clear()
+            target = home / "atomic-check.md"
+            target.write_bytes(b"original")
+            with (
+                patch("owlog.atomic.verify_open_file_fd", side_effect=OwlogError(Exit.PATH, "bad staged fd")),
+                patch("owlog.atomic.write_all") as write_mock,
+                patch("owlog.atomic.os.close", side_effect=track_os_close),
+            ):
+                with self.assertRaisesRegex(OwlogError, "bad staged fd"):
+                    atomic_write(target, b"new-bytes", verify_home=home)
+                write_mock.assert_not_called()
+            self.assertEqual(len(closed_fds), 1)
+            self.assertEqual(target.read_bytes(), b"original")
+            self.assertFalse(list(home.glob("*.owlog-tmp")))

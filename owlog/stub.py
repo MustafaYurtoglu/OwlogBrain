@@ -1,4 +1,10 @@
-"""Managed AGENTS.md and CLAUDE.md regions. User text outside the markers is kept."""
+"""Managed AGENTS.md and CLAUDE.md regions. User text outside the markers is kept.
+
+Project-side instruction writes operate under the project directory's permissions
+and require a trusted project directory; Owlog refuses pre-existing symlinks and
+reparse points but does not claim TOCTOU protection against concurrent hostile
+co-writers inside a shared project directory.
+"""
 
 from __future__ import annotations
 

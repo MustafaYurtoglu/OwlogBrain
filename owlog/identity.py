@@ -31,6 +31,7 @@ from owlog.security import (
     check_memory_home_path,
     default_home,
     ensure_dir,
+    open_verified_read,
     refuse_overlapping_home,
     refuse_symlinks_under_home,
     require_project_id,
@@ -213,7 +214,7 @@ def _discard_empty_binding(home: Path, project_id: str, resolved: str) -> None:
             created=registration.created,
             requested_symlink=registration.requested_symlink,
         )
-        _atomic_json(registration_file(home, project_id), _registration_bytes(updated))
+        _atomic_json(registration_file(home, project_id), _registration_bytes(updated), verify_home=home)
         return
     shutil.rmtree(folder)
 
@@ -274,12 +275,13 @@ def load_registration(home: Path, project_id: str) -> Registration:
     path = _registration_path(home, project_id)
     verify_memory_path(home, path)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        with open_verified_read(home, path) as stream:
+            data = json.loads(stream.read().decode("utf-8"))
         raw_paths = data["paths"]
         origin = data["origin"]
         created = data["created"]
         symlink = bool(data.get("requested_symlink", False))
-    except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError) as exc:
         raise OwlogError(Exit.PATH, "Project registration is unreadable.") from exc
     if not isinstance(raw_paths, list) or not all(isinstance(item, str) for item in raw_paths):
         raise OwlogError(Exit.PATH, "Project registration is unreadable.")
@@ -441,6 +443,7 @@ def _write_registration(home: Path, registration: Registration) -> None:
     _atomic_json(
         registration_file(home, registration.project_id),
         _registration_bytes(registration),
+        verify_home=home,
     )
 
 
@@ -455,7 +458,7 @@ def _append_path(home: Path, registration: Registration, path: str, requested_sy
         created=registration.created,
         requested_symlink=registration.requested_symlink or requested_symlink,
     )
-    _atomic_json(registration_file(home, registration.project_id), _registration_bytes(updated))
+    _atomic_json(registration_file(home, registration.project_id), _registration_bytes(updated), verify_home=home)
 
 
 def _registration_bytes(registration: Registration) -> bytes:
@@ -470,10 +473,10 @@ def _registration_bytes(registration: Registration) -> bytes:
     return (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
-def _atomic_json(path: Path, data: bytes) -> None:
+def _atomic_json(path: Path, data: bytes, *, verify_home: Path | None = None) -> None:
     from owlog.atomic import atomic_write
 
-    atomic_write(path, data, mode=0o600)
+    atomic_write(path, data, mode=0o600, verify_home=verify_home)
 
 
 def tracked_files(directory: Path) -> list[str] | None:

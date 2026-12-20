@@ -11,7 +11,7 @@ from owlog.errors import Exit, OwlogError
 from owlog.lock import exclusive
 from owlog.paths import session_file, sessions_root
 from owlog.platform_compat import is_link_or_reparse
-from owlog.security import ensure_dir, refuse_symlinks_under_home, verify_memory_path
+from owlog.security import ensure_dir, open_verified_read, refuse_symlinks_under_home, verify_memory_path
 
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -31,8 +31,11 @@ def load_ids(home: Path, session_id: str) -> list[str]:
     if not path.exists():
         return []
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        with open_verified_read(home, path) as stream:
+            data = json.loads(stream.read().decode("utf-8"))
         raw = data.get("ids", [])
+    except FileNotFoundError:
+        return []
     except (OSError, UnicodeError, json.JSONDecodeError, AttributeError) as exc:
         raise OwlogError(Exit.PATH, "Session file is unreadable.") from exc
     if not isinstance(raw, list):
@@ -78,4 +81,4 @@ def _write(home: Path, session_id: str, ids: list[str]) -> None:
     if is_link_or_reparse(path):
         raise OwlogError(Exit.PATH, "Refusing a symlinked session file.")
     payload = (json.dumps({"ids": ids}, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
-    atomic_write(path, payload, mode=0o600)
+    atomic_write(path, payload, mode=0o600, verify_home=home)

@@ -1,7 +1,10 @@
 """Project-local skill installation. Discovery is not approval.
 
 No command in this module runs downloaded content, clones a repository,
-or writes global agent configuration.
+or writes global agent configuration. Project-side writes (install, rollback,
+remove) operate under the project directory's permissions and require a
+trusted project directory; Owlog does not claim TOCTOU protection against
+concurrent hostile co-writers inside a shared project directory.
 """
 
 from __future__ import annotations
@@ -43,8 +46,15 @@ from owlog.platform_compat import (
     write_all,
 )
 from owlog.security import (
-    ensure_dir, ensure_memory_home, memory_creation_owner, refuse_symlinks_under_home, resolve_directory,
-    verify_memory_home, verify_memory_path,
+    ensure_dir,
+    ensure_memory_home,
+    memory_creation_owner,
+    open_verified_read,
+    refuse_symlinks_under_home,
+    resolve_directory,
+    verify_memory_home,
+    verify_memory_path,
+    verify_open_file_fd,
 )
 from owlog.stack import detect
 
@@ -230,7 +240,7 @@ def approve(home: Path, project: Path, *, digest: str, agent: str, decision: str
     path = _approval_path(home, manifest["project_id"], manifest["digest"], agent)
     verify_memory_path(home, path)
     ensure_dir(path.parent)
-    _write_new(path, json.dumps(record, indent=2, sort_keys=True).encode("utf-8"))
+    _write_new(path, json.dumps(record, indent=2, sort_keys=True).encode("utf-8"), verify_home=home)
     ensure_dir(home)
     audit_append(
         home,
@@ -844,7 +854,8 @@ def _load_manifest(home: Path, project_id: str, digest: str) -> dict:
         raise OwlogError(Exit.PATH, "No quarantine exists for that digest and project.")
     verify_memory_path(home, path)
     verify_memory_home(path.parent)
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    with open_verified_read(home, path) as stream:
+        payload = json.loads(stream.read().decode("utf-8"))
     if payload.get("digest") != digest or payload.get("project_id") != project_id:
         raise OwlogError(Exit.PATH, "Quarantine manifest does not match the requested digest.")
     directory = path.parent
@@ -1110,7 +1121,8 @@ def _read_inventory(home: Path, project_id: str) -> list[dict]:
         raise OwlogError(Exit.PATH, "Refusing a symlinked inventory.")
     if IS_WINDOWS:
         verify_memory_path(home, path)
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    with open_verified_read(home, path) as stream:
+        payload = json.loads(stream.read().decode("utf-8"))
     skills = payload.get("skills")
     return skills if isinstance(skills, list) else []
 
@@ -1119,7 +1131,7 @@ def _write_inventory(home: Path, project_id: str, skills: list[dict]) -> None:
     path = home / "installs" / project_id / "inventory.json"
     ensure_dir(path.parent)
     blob = json.dumps({"skills": skills}, indent=2, sort_keys=True).encode("utf-8")
-    atomic_write(path, blob)
+    atomic_write(path, blob, verify_home=home)
 
 
 def _managed_entry(inventory: list[dict], destination: str) -> dict | None:
@@ -1201,15 +1213,24 @@ def _remove_tree(directory: Path) -> None:
     directory.rmdir()
 
 
-def _write_new(path: Path, blob: bytes) -> None:
-    flags = open_nofollow_flags(os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+def _write_new(path: Path, blob: bytes, *, verify_home: Path | None = None) -> None:
+    access = os.O_RDWR if verify_home is not None else os.O_WRONLY
+    flags = open_nofollow_flags(os.O_CREAT | os.O_EXCL | access)
     fd = os.open(path, flags, 0o600)
+    closed = False
     try:
+        if verify_home is not None:
+            verify_open_file_fd(fd, path, home=verify_home)
         set_fd_mode(fd, 0o600)
         write_all(fd, blob)
         os.fsync(fd)
-    finally:
         os.close(fd)
+        closed = True
+    except BaseException:
+        if not closed:
+            os.close(fd)
+        path.unlink(missing_ok=True)
+        raise
 
 
 def _chmod_file(path: Path) -> None:

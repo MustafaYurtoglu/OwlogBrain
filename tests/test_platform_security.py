@@ -586,5 +586,111 @@ class PortableDeadlineTests(unittest.TestCase):
             self.assertRegex(line, r"^uses:\s+[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}(\s+#.*)?$", line)
 
 
+class PosixAncestorAndDescriptorOwnershipTests(unittest.TestCase):
+    def test_posix_ancestor_trust_rejects_non_sticky_group_and_world_writable_and_foreign_owners(self) -> None:
+        sample = Path("/private/tmp/work/owlog").resolve(strict=False)
+        p_work, p_tmp, p_private, p_root = sample.parents[0], sample.parents[1], sample.parents[2], sample.parents[3]
+
+        def make_stat(table: dict[Path, tuple[int, int]]):
+            def _stat(p: Path):
+                if p not in table:
+                    raise FileNotFoundError(str(p))
+                uid, mode = table[p]
+                return SimpleNamespace(st_uid=uid, st_mode=stat.S_IFDIR | mode)
+            return _stat
+
+        # 1. Trusted macOS-style hierarchy under sticky /private/tmp: passes.
+        trusted = {
+            p_root: (0, 0o755),
+            p_private: (0, 0o755),
+            p_tmp: (0, 0o1777),
+            p_work: (501, 0o700),
+        }
+        security.verify_posix_ancestors(sample, stat_fn=make_stat(trusted), geteuid_fn=lambda: 501)
+
+        # 2. Sticky group-writable directory owned by current user: passes.
+        sticky_group = {**trusted, p_work: (501, 0o1775)}
+        security.verify_posix_ancestors(sample, stat_fn=make_stat(sticky_group), geteuid_fn=lambda: 501)
+
+        # 3. Non-sticky group-writable owned by euid (NOT safe if group has other members): REFUSED.
+        group_euid = {**trusted, p_work: (501, 0o775)}
+        with self.assertRaisesRegex(OwlogError, "group- or world-writable non-sticky"):
+            security.verify_posix_ancestors(sample, stat_fn=make_stat(group_euid), geteuid_fn=lambda: 501)
+
+        # 4. Non-sticky group-writable owned by root: REFUSED.
+        group_root = {**trusted, p_work: (0, 0o775)}
+        with self.assertRaisesRegex(OwlogError, "group- or world-writable non-sticky"):
+            security.verify_posix_ancestors(sample, stat_fn=make_stat(group_root), geteuid_fn=lambda: 501)
+
+        # 5. Non-sticky world-writable: REFUSED.
+        world_non_sticky = {**trusted, p_tmp: (0, 0o777)}
+        with self.assertRaisesRegex(OwlogError, "group- or world-writable non-sticky"):
+            security.verify_posix_ancestors(sample, stat_fn=make_stat(world_non_sticky), geteuid_fn=lambda: 501)
+
+        # 6. Foreign UID owner (not euid and not root): REFUSED even with 0755.
+        foreign_owner = {**trusted, p_work: (502, 0o755)}
+        with self.assertRaisesRegex(OwlogError, "owned by another user"):
+            security.verify_posix_ancestors(sample, stat_fn=make_stat(foreign_owner), geteuid_fn=lambda: 501)
+
+        # 7. Root-owned symlink alias (like macOS /tmp -> private/tmp) passes; foreign-owned symlink ancestor is refused.
+        with mock.patch.object(Path, "resolve", return_value=sample):
+            # When unresolved p_tmp is a foreign-owned symlink, it must be rejected even if resolved path looks trusted.
+            alias = Path("/tmp/work/owlog")
+            alias_tmp = alias.parents[1]
+
+            def alias_stat(p: Path):
+                if p == alias_tmp:
+                    return SimpleNamespace(st_uid=502, st_mode=stat.S_IFLNK | 0o777)
+                if p in trusted:
+                    uid, mode = trusted[p]
+                    return SimpleNamespace(st_uid=uid, st_mode=stat.S_IFDIR | mode)
+                raise FileNotFoundError(str(p))
+
+            with self.assertRaisesRegex(OwlogError, "symlink ancestor owned by another user"):
+                security.verify_posix_ancestors(alias, stat_fn=alias_stat, geteuid_fn=lambda: 501)
+
+            def root_alias_stat(p: Path):
+                if p == alias_tmp:
+                    return SimpleNamespace(st_uid=0, st_mode=stat.S_IFLNK | 0o777)
+                if p in trusted:
+                    uid, mode = trusted[p]
+                    return SimpleNamespace(st_uid=uid, st_mode=stat.S_IFDIR | mode)
+                raise FileNotFoundError(str(p))
+
+            security.verify_posix_ancestors(alias, stat_fn=root_alias_stat, geteuid_fn=lambda: 501)
+
+        # 8. Unreadable ancestor stat fails closed.
+        def failing_stat(_p: Path):
+            raise PermissionError("denied")
+
+        with self.assertRaisesRegex(OwlogError, "Cannot verify POSIX ancestor"):
+            security.verify_posix_ancestors(sample, stat_fn=failing_stat, geteuid_fn=lambda: 501)
+
+    def test_open_verified_read_closes_fd_once_on_verification_error(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw) / "home"
+            security.ensure_memory_home(home)
+            note = home / "note.txt"
+            note.write_bytes(b"hello")
+            with security.open_verified_read(home, note) as stream:
+                self.assertEqual(stream.read(), b"hello")
+
+            closed: list[int] = []
+            real_close = os.close
+
+            def track_close(fd: int) -> None:
+                closed.append(fd)
+                real_close(fd)
+
+            with (
+                mock.patch("owlog.security.verify_open_file_fd", side_effect=OwlogError(Exit.PATH, "reject")),
+                mock.patch("owlog.security.os.close", side_effect=track_close),
+            ):
+                with self.assertRaisesRegex(OwlogError, "reject"):
+                    with security.open_verified_read(home, note):
+                        self.fail("Must not yield unverified stream.")
+            self.assertEqual(len(closed), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

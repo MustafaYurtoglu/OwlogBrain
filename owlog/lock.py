@@ -18,7 +18,12 @@ from owlog.platform_compat import (
     set_fd_mode,
     set_path_mode,
 )
-from owlog.security import ensure_memory_home, memory_creation_owner, verify_memory_home
+from owlog.security import (
+    ensure_memory_home,
+    memory_creation_owner,
+    verify_memory_home,
+    verify_open_file_fd,
+)
 
 _local = threading.local()
 
@@ -46,19 +51,14 @@ def _exclusive(home: Path, *, timeout: float | None):
         return
     if is_link_or_reparse(home):
         raise OwlogError(Exit.PATH, "OWLOG_HOME must not be a symlink.")
-    if IS_WINDOWS:
-        ensure_memory_home(home)
-        verify_memory_home(home)
-    elif not home.exists():
-        home.mkdir(parents=True, exist_ok=True)
-        if is_link_or_reparse(home) or not home.is_dir():
-            raise OwlogError(Exit.PATH, "OWLOG_HOME must not be a symlink.")
-        set_path_mode(home, 0o700)
-    elif not home.is_dir():
+    ensure_memory_home(home)
+    verify_memory_home(home)
+    if not home.is_dir():
         raise OwlogError(Exit.PATH, "Memory home is not a directory.")
     lock_path = home / ".lock"
     if is_link_or_reparse(lock_path):
         raise OwlogError(Exit.PATH, "Refusing a symlinked lock file.")
+    # Never pass O_TRUNC so verification always runs before any state mutation or lock.
     flags = open_nofollow_flags(os.O_RDWR | os.O_CREAT)
     try:
         fd = os.open(lock_path, flags, 0o600)
@@ -66,8 +66,10 @@ def _exclusive(home: Path, *, timeout: float | None):
         if is_symlink_open_error(exc):
             raise OwlogError(Exit.PATH, "Refusing a symlinked lock file.") from exc
         raise OwlogError(Exit.PATH, "Unable to open the lock file.") from exc
+    # Single-owner descriptor: this try/finally owns fd and closes it exactly once.
     locked = False
     try:
+        verify_open_file_fd(fd, lock_path, home=home)
         set_fd_mode(fd, 0o600)
         try:
             acquire_file_lock(fd, timeout=timeout)
