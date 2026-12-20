@@ -179,4 +179,6 @@ class RepositoryTests(unittest_case()):
                 resolver=lambda *args, **kwargs: [(None, None, None, None, ("8.8.8.8", 443))])
             self.assertEqual((status, body), (302, b""))
             response.read.assert_not_called()
+            response.close.assert_called_once()
+            https.return_value.close.assert_called_once()
             self.assertEqual(https.call_count, 1)

@@ -286,24 +286,38 @@ class InstallTests(unittest_case()):
             approve(home, project, decision="explicit", digest=staged["digest"], agent="claude")
             release = threading.Event()
             started = threading.Event()
+            errors: list[BaseException] = []
 
             def hold() -> None:
-                with exclusive(home):
-                    started.set()
-                    release.wait(2)
+                try:
+                    with exclusive(home):
+                        started.set()
+                        release.wait(10)
+                except BaseException as exc:
+                    errors.append(exc)
+
+            def run_install() -> None:
+                try:
+                    install(home, project, digest=staged["digest"], agent="claude")
+                except BaseException as exc:
+                    errors.append(exc)
 
             thread = threading.Thread(target=hold)
+            worker = threading.Thread(target=run_install)
             thread.start()
-            started.wait(1)
-            worker = threading.Thread(
-                target=lambda: install(home, project, digest=staged["digest"], agent="claude")
-            )
-            worker.start()
-            worker.join(0.2)
-            self.assertTrue(worker.is_alive())
-            release.set()
-            worker.join(2)
-            thread.join(2)
+            try:
+                self.assertTrue(started.wait(10), "Lock holder did not acquire exclusive lock in time.")
+                worker.start()
+                worker.join(0.2)
+                self.assertTrue(worker.is_alive())
+            finally:
+                release.set()
+                thread.join(10)
+                if worker.ident is not None:
+                    worker.join(10)
+            self.assertFalse(thread.is_alive(), "Lock holder thread did not finish before cleanup.")
+            self.assertFalse(worker.is_alive(), "Install worker thread did not finish before cleanup.")
+            self.assertEqual(errors, [])
             self.assertEqual(
                 (project / ".claude" / "skills" / "py-test" / "SKILL.md").read_text(encoding="utf-8"),
                 SKILL,

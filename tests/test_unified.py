@@ -8,7 +8,7 @@ from http.client import HTTPResponse
 from io import BytesIO
 from unittest.mock import Mock, patch
 
-from owlog import unified
+from owlog import discover, unified
 from owlog.benchmark import _UnifiedResponse, _fresh, _note, _unified_discovery, _unified_stack
 from owlog.errors import OwlogError
 from tests.helpers import run_cli
@@ -187,6 +187,41 @@ class UnifiedDiscoveryTests(unittest_case()):
             self.assertEqual(conn.call_count, 3)
             for raw in responses:
                 self.assertTrue(raw.closed, f"HTTP {raw.status} response remained open")
+
+    def test_redirect_closes_prior_response_and_connection_before_next_hop(self):
+        def response(data):
+            fake_socket = Mock()
+            fake_socket.makefile.return_value = BytesIO(data)
+            raw = HTTPResponse(fake_socket)
+            raw.begin()
+            return raw
+
+        first_response = response(
+            b"HTTP/1.1 302 Found\r\nLocation: https://raw.githubusercontent.com/org/repo/main/SKILL.md\r\nContent-Length: 0\r\n\r\n"
+        )
+        second_response = response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        first_conn = Mock()
+        first_conn.getresponse.return_value = first_response
+        second_conn = Mock()
+        second_conn.getresponse.return_value = second_response
+        opened = []
+
+        def make_conn(*args, **kwargs):
+            if not opened:
+                opened.append(first_conn)
+                return first_conn
+            self.assertTrue(first_response.closed)
+            first_conn.close.assert_called_once()
+            opened.append(second_conn)
+            return second_conn
+
+        with patch("owlog.discover._first_public_ip"), patch(
+            "owlog.discover.http.client.HTTPSConnection", side_effect=make_conn
+        ):
+            status, _, body = discover.urllib_transport("https://api.github.com/redirect")
+        self.assertEqual((status, body), (200, b"ok"))
+        self.assertTrue(second_response.closed)
+        second_conn.close.assert_called_once()
 
     def test_synthetic_comparison(self):
         with self.temp() as folder:

@@ -18,6 +18,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -393,12 +394,13 @@ def _pinned_get(
     path = parsed.path or "/"
     if parsed.query:
         path = f"{path}?{parsed.query}"
+    redirect_target: str | None = None
     try:
         request_headers = {"User-Agent": USER_AGENT, "Accept": accept}
         if api_version is not None:
             request_headers["X-GitHub-Api-Version"] = api_version
         connection.request("GET", path, headers=request_headers)
-        with connection.getresponse() as response:
+        with closing(connection.getresponse()) as response:
             status = response.status
             headers = {key.casefold(): value for key, value in response.getheaders()}
             if status in {301, 302, 303, 307, 308}:
@@ -408,15 +410,17 @@ def _pinned_get(
                 location = headers.get("location") or ""
                 if hops >= 2 or not location:
                     raise OwlogError(Exit.PATH, "Refusing a long redirect chain.")
-                target = urllib.parse.urljoin(url, location)
-                return _pinned_get(target, resolver, hops + 1, allowed, allow_redirects, accept, api_version, read_body, timeout)
-            body = read_body(response) if read_body is not None else response.read(MAX_RESPONSE_BYTES + 1)
+                redirect_target = urllib.parse.urljoin(url, location)
+            else:
+                body = read_body(response) if read_body is not None else response.read(MAX_RESPONSE_BYTES + 1)
     except OwlogError:
         raise
     except (http.client.HTTPException, TimeoutError, OSError, ssl.SSLError) as exc:
         raise OwlogError(Exit.PATH, "Discovery request failed.") from exc
     finally:
         connection.close()
+    if redirect_target is not None:
+        return _pinned_get(redirect_target, resolver, hops + 1, allowed, allow_redirects, accept, api_version, read_body, timeout)
     if len(body) > MAX_RESPONSE_BYTES:
         raise OwlogError(Exit.PATH, "Discovery response is larger than the byte cap.")
     return status, headers, body
