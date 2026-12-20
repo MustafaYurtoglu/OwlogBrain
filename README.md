@@ -35,8 +35,7 @@ Owlog Brain takes a **local-first, security-bounded** approach:
 
 ### Planned (Not Implemented Yet)
 
-- **Windows storage hardening (Phase 10.5.7):** Verify private NTFS storage across ordinary user accounts and close the remaining Windows path races.
-- **Minimalist Cross-Platform Desktop Application (Phase 11):** Planned for macOS and Windows after Phase 10.5 completes and after dedicated UI/UX, accessibility, desktop architecture, and testing skill review. Evaluates **Tauri + React + TypeScript** bundling the existing local-first Python engine so ordinary users require no terminal and no manual Python, Node.js, Rust, or developer-tool installs.
+- **Minimalist Cross-Platform Desktop Application (Phase 11):** Planned for macOS and Windows as first-class platforms after Phase 10.5.8 sign-off and after dedicated UI/UX, accessibility, desktop architecture, and testing skill review. Evaluates **Tauri + React + TypeScript** as the preferred candidate (not yet a finalized architecture decision) to wrap the existing secure local-first Python engine into an intuitive UI with automatic AI agent detection, simple project enrollment, clear memory and checkpoint management, integrated skill/MCP/repository discovery, light and dark themes, and low resource consumption — requiring no terminal and no manual Python, Node.js, or Rust installation for ordinary end users.
 
 ---
 
@@ -95,7 +94,7 @@ The standalone launchers (`bin/owlog` on POSIX; `bin/owlog.cmd` and `bin/owlog.p
 
 ## Practical CLI Examples
 
-Use `--home /tmp/owlog-demo` (or `%TEMP%\owlog-demo` on Windows) while trying commands so your default `~/.owlog` stays untouched:
+Use `--home /tmp/owlog-demo` (or a private directory such as `%LOCALAPPDATA%\owlog-demo` on Windows) while trying commands so your default `~/.owlog` stays untouched:
 
 ```sh
 # 1. Register a project directory
@@ -152,9 +151,9 @@ Use `--home /tmp/owlog-demo` (or `%TEMP%\owlog-demo` on Windows) while trying co
 
 | Platform | Python Matrix | Status | Verification Basis |
 | :--- | :--- | :--- | :--- |
-| **macOS** (Apple Silicon / Intel) | Python `3.12`, `3.13`, `3.14` | **Tested & verified** | Full regression suite verified natively on Python 3.12.8, 3.13.1, and 3.14.6 (`268` passed, `10` Windows-only skipped). |
-| **Windows 10 / 11** (64-bit) | Python `3.12`, `3.13`, `3.14` | **Windows 11 foundation verified** | Native Windows 11 testing used Python 3.12.5. The Phase 10.5.6B baseline passed the hosted matrix. Private NTFS storage still requires shared-host verification ([Windows 11 guide](docs/guides/windows-validation.md)). |
-| **Linux** | Python `3.12`–`3.14` | **Best-effort** | POSIX primitives are compatible; Linux is not a mandatory release gate. |
+| **macOS** (Apple Silicon) | Python `3.12`, `3.13`, `3.14` | **Hosted CI passing; physical 10.5.7B/C validation pending** | Hosted Cross-Platform CI (`macos-latest`, Python `3.12`, `3.13`, `3.14`) passing on commit `e74405b` (run `50664207235`, `6/6` jobs). Native Apple Silicon (MacBook Air M3) suite verified through Phase 10.5.5; physical macOS validation for Phase 10.5.7B/C is pending in Phase 10.5.8. Intel macOS is untested. |
+| **Windows 11** (64-bit) | Python `3.12`, `3.13`, `3.14` | **Tested & verified** | Hosted Cross-Platform CI (`windows-latest`, Python `3.12`, `3.13`, `3.14`) passing on commit `e74405b` (run `50664207235`, `6/6` jobs). Native Windows 11 full suite, CLI readiness smoke checks, and independent non-admin standard-account NTFS isolation (`19/19` checks) verified ([Windows 11 guide](docs/guides/windows-validation.md)). Windows 10 and ARM64 Windows are untested. |
+| **Linux** | Python `3.12`–`3.14` | **Best-effort** | POSIX primitives are compatible; Linux is not a mandatory release gate and is untested in CI. |
 
 ---
 
@@ -165,9 +164,10 @@ Use `--home /tmp/owlog-demo` (or `%TEMP%\owlog-demo` on Windows) while trying co
 - **Credential refusal:** Common secret/credential patterns are rejected before writing memory, checkpoints, or audit logs (static pattern matching is defense-in-depth and does not detect every secret).
 - **Offline by default:** Zero network sockets are opened unless `--online` is explicitly passed.
 - **Known platform limits:**
-  - Same-user processes can read/write `~/.owlog` and local approval files.
-  - **Windows NTFS ACLs:** New homes use protected, inheritable DACLs on fixed local NTFS. Existing homes must pass verification without an ACL rewrite. Independent standard-account access tests remain a release gate for shared Windows hosts.
-  - **Windows reparse-point TOCTOU:** Python `os.open` lacks `O_NOFOLLOW` on Windows, leaving a narrow check-then-use window between reparse inspection and file open.
+  - Same-user processes can read/write `~/.owlog`, checkpoints, approvals, and `audit.jsonl`.
+  - **Windows NTFS ACLs & ancestor trust:** New homes use protected, inheritable DACLs on fixed local NTFS. Existing homes and all ancestor directories must pass strict ownership and DACL checks without silent permission rewrites. Independent non-admin standard-account isolation is verified on physical Windows 11 (`19/19` checks passed).
+  - **Post-open verification & SQLite boundary:** `OWLOG_HOME` operations use handle-relative parent creation (Windows) and post-open identity/ACL verification before reading, writing, or locking. Python's `sqlite3.connect()` still opens database and sidecar files by path string (mitigated by ancestor-trust enforcement, protected home DACLs, pre-open handle checks, and `PRAGMA temp_store=MEMORY`).
+  - **POSIX extended ACLs & shared project directories:** POSIX ancestor verification inspects `os.stat` ownership, mode bits, and sticky-bit semantics, not POSIX.1e or macOS extended ACLs. Project-side writes (`init`, `agents`, `skills`, `checkpoint`) require a trusted project directory and do not claim protection against concurrent hostile project co-writers.
   - **Cloud sync:** Syncing `~/.owlog` via iCloud, Dropbox, or OneDrive is unsupported because concurrent cloud sync can corrupt live SQLite files.
 
 See [SECURITY.md](SECURITY.md) for vulnerability reporting and full threat-model details.
@@ -188,7 +188,7 @@ On Windows (see [docs/guides/windows-validation.md](docs/guides/windows-validati
 py -3 -B -m unittest discover -s tests -v
 ```
 
-A least-privilege, SHA-pinned GitHub Actions workflow is included at [.github/workflows/ci.yml](.github/workflows/ci.yml) targeting `macos-latest` and `windows-latest` across Python `3.12`, `3.13`, and `3.14` (not yet executed remotely prior to initial push).
+A least-privilege, SHA-pinned GitHub Actions workflow is active at [.github/workflows/ci.yml](.github/workflows/ci.yml) targeting `macos-latest` and `windows-latest` across Python `3.12`, `3.13`, and `3.14` (latest verified run `50664207235`: `6/6` matrix jobs passed).
 
 ---
 
@@ -209,18 +209,19 @@ Owlog Brain has been evaluated both on deterministic local synthetic harnesses (
 
 ## Known Limitations
 
-- Windows private storage requires fixed local NTFS and trusted parent paths. Independent-account verification for shared Windows hosts is pending.
+- Windows private storage requires fixed local NTFS and trusted ancestor directories (for example under `%USERPROFILE%` or `%LOCALAPPDATA%`); directories under untrusted or shared-writable ancestors are refused rather than weakened.
+- POSIX ancestor verification inspects `os.stat` UID ownership, permission bits, and sticky-bit semantics, not POSIX.1e or macOS extended ACLs (`chmod +a` / `setfacl`).
+- Project-side writes (`init`, `agents`, `skills`, `checkpoint`) require a trusted project directory and do not claim TOCTOU protection against concurrent hostile co-writers in shared project folders.
 - Desktop agent bundles and global MCP paths on Windows remain marked `unsupported`/`unverified` until natively tested.
 - Optional semantic retrieval (`experiments/semantic_pilot.py`) remains deferred; SQLite FTS5 + bounded lexical fallback is the production default.
-- Blocking OS DNS lookups (`socket.getaddrinfo`) during explicit `--online` calls do not honor socket timeouts on platforms without `SIGALRM`.
 
 ---
 
 ## Roadmap & Desktop Application Plan
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for the complete phase history and schedule:
-1. **Phase 10.5.7:** Harden Windows private storage and verify independent-account access controls.
-2. **Phase 11 (Planned):** Minimalist cross-platform desktop application for macOS and Windows (evaluating **Tauri + React + TypeScript** bundling the local-first Python engine so ordinary users need no terminal or dev tools), preceded by formal UI/UX, accessibility, desktop architecture, and testing skill review.
+1. **Phase 10.5 (`10.5.1`–`10.5.7C` Complete; `10.5.8` In Progress):** Cross-platform macOS & Windows foundation, NTFS/POSIX filesystem security hardening, independent Windows 11 non-admin account isolation verification, bounded DNS/streaming deadlines, passing 6-job cross-platform CI, and Phase 10.5.8 Windows validation complete. Physical macOS (Apple Silicon) validation remains pending to close Phase 10.5.8.
+2. **Phase 11 (Next / Planned):** Minimalist cross-platform desktop application for macOS and Windows (evaluating **Tauri + React + TypeScript** as the preferred candidate, not yet finalized, bundling the local-first Python engine so ordinary users need no terminal or manual Python/Node/Rust installs), starting with **Phase 11.1** architecture ADR and UI/UX, accessibility, desktop architecture, and testing skill review after Phase 10.5.8 closes.
 
 ---
 
