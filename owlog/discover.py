@@ -11,9 +11,11 @@ import hashlib
 import http.client
 import ipaddress
 import json
+import os
 import re
 import socket
 import ssl
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -25,7 +27,8 @@ from pathlib import Path
 
 from owlog.context import safe_project_file
 from owlog.errors import Exit, OwlogError
-from owlog.platform_compat import is_link_or_reparse
+from owlog.identity import bounded_command
+from owlog.platform_compat import IS_WINDOWS, is_link_or_reparse
 from owlog.query import parse_query
 from owlog.security import looks_like_credential
 from owlog.stack import Stack, Technology, detect
@@ -39,6 +42,24 @@ MAX_SKILLS_PER_REPO = 3
 MAX_INSTALLED = 50
 REQUEST_TIMEOUT = 5
 DNS_TIMEOUT = 2
+_DNS_MAX_IPS = 32
+_DNS_MAX_OUTPUT_BYTES = 8192
+_DNS_HELPER_CODE = (
+    "import json, socket, sys\n"
+    "host = sys.argv[1]\n"
+    "try:\n"
+    "    answers = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)\n"
+    "except socket.gaierror:\n"
+    "    raise SystemExit(2)\n"
+    "ips = []\n"
+    "for item in answers:\n"
+    "    addr = item[4][0]\n"
+    "    if addr not in ips:\n"
+    "        ips.append(addr)\n"
+    "    if len(ips) >= 32:\n"
+    "        break\n"
+    "sys.stdout.write(json.dumps(ips))\n"
+)
 MAINTENANCE_DAYS = 540
 DEFAULT_LIMIT = 5
 MAX_LIMIT = 20
@@ -337,18 +358,123 @@ def validate_destination(url: str, allowed: frozenset[str] | None = None) -> url
     return parsed
 
 
-def assert_public(host: str, resolver=None, allowed: frozenset[str] | None = None) -> None:
-    """Refuse an allowlisted host that resolves to a non-public address."""
-    validate_destination(f"https://{host}/", allowed)
-    lookup = resolver or socket.getaddrinfo
+def _safe_dns_env(*, is_windows: bool | None = None) -> dict[str, str]:
+    """Build a minimal secret-free environment for the bounded DNS helper process."""
+    win = IS_WINDOWS if is_windows is None else is_windows
+    if not win:
+        return {}
+    env: dict[str, str] = {}
+    for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "SYSTEMDRIVE"):
+        val = os.environ.get(key)
+        if val:
+            env[key] = val
+    return env
+
+
+def _parse_public_ip(raw: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """Validate one resolved IP string, refusing malformed, private, and prohibited ranges."""
+    if not isinstance(raw, str) or not raw or "%" in raw:
+        raise OwlogError(Exit.PATH, "Discovery DNS response was malformed.")
     try:
-        answers = lookup(host, 443, type=socket.SOCK_STREAM)
-    except socket.gaierror as exc:
-        raise OwlogError(Exit.PATH, "Discovery host did not resolve.") from exc
-    for item in answers:
-        address = ipaddress.ip_address(item[4][0])
-        if not address.is_global:
-            raise OwlogError(Exit.PATH, "Refusing a discovery host that resolves to a private address.")
+        address = ipaddress.ip_address(raw)
+    except ValueError as exc:
+        raise OwlogError(Exit.PATH, "Discovery DNS response was malformed.") from exc
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        raise OwlogError(Exit.PATH, "Refusing a discovery host that resolves to a private address.")
+    if (
+        not address.is_global
+        or address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_multicast
+        or address.is_reserved
+        or address.is_unspecified
+    ):
+        raise OwlogError(Exit.PATH, "Refusing a discovery host that resolves to a private address.")
+    return address
+
+
+def _resolve_bounded(host: str, *, deadline: float) -> list[str]:
+    """Resolve host in an isolated killable Python helper process bounded by deadline."""
+    if time.monotonic() >= deadline:
+        raise TimeoutError("Discovery DNS lookup timed out.")
+    command = [sys.executable, "-B", "-I", "-S", "-c", _DNS_HELPER_CODE, host]
+    raw = bounded_command(
+        command,
+        deadline,
+        env=_safe_dns_env(),
+        codes=(0,),
+        max_bytes=_DNS_MAX_OUTPUT_BYTES,
+    )
+    if raw is None:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Discovery DNS lookup timed out.")
+        raise OwlogError(Exit.PATH, "Discovery host did not resolve.")
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise OwlogError(Exit.PATH, "Discovery DNS response was malformed.") from exc
+    if (
+        not isinstance(parsed, list)
+        or not parsed
+        or len(parsed) > _DNS_MAX_IPS
+        or not all(isinstance(item, str) and item for item in parsed)
+    ):
+        raise OwlogError(Exit.PATH, "Discovery DNS response was malformed.")
+    return parsed
+
+
+def _resolve_public_ips(
+    host: str,
+    resolver,
+    allowed: frozenset[str] | None = None,
+    *,
+    deadline: float,
+) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """Resolve host within deadline and verify every returned address is public."""
+    validate_destination(f"https://{host}/", allowed)
+    if time.monotonic() >= deadline:
+        raise TimeoutError("Discovery DNS lookup timed out.")
+    if resolver is not None:
+        try:
+            answers = resolver(host, 443, type=socket.SOCK_STREAM)
+        except socket.gaierror as exc:
+            raise OwlogError(Exit.PATH, "Discovery host did not resolve.") from exc
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Discovery DNS lookup timed out.")
+        if not isinstance(answers, (list, tuple)) or not answers:
+            raise OwlogError(Exit.PATH, "Discovery host did not resolve.")
+        raw_ips: list[str] = []
+        for item in answers[:_DNS_MAX_IPS]:
+            if (
+                not isinstance(item, (list, tuple))
+                or len(item) < 5
+                or not isinstance(item[4], (list, tuple))
+                or not item[4]
+                or not isinstance(item[4][0], str)
+            ):
+                raise OwlogError(Exit.PATH, "Discovery DNS response was malformed.")
+            raw_ips.append(item[4][0])
+    else:
+        raw_ips = _resolve_bounded(host, deadline=deadline)
+    return [_parse_public_ip(raw_ip) for raw_ip in raw_ips]
+
+
+def assert_public(
+    host: str,
+    resolver=None,
+    allowed: frozenset[str] | None = None,
+    *,
+    timeout: float = DNS_TIMEOUT,
+) -> None:
+    """Refuse an allowlisted host that resolves to a non-public address."""
+    budget = min(DNS_TIMEOUT, float(timeout))
+    if budget <= 0:
+        raise OwlogError(Exit.PATH, "Discovery DNS lookup timed out.")
+    try:
+        _resolve_public_ips(host, resolver, allowed, deadline=time.monotonic() + budget)
+    except TimeoutError as exc:
+        raise OwlogError(Exit.PATH, "Discovery DNS lookup timed out.") from exc
 
 
 def urllib_transport(
@@ -363,7 +489,41 @@ def urllib_transport(
     timeout: float | None = None,
 ) -> tuple[int, dict[str, str], bytes]:
     """One GET pinned to the address that was just validated."""
-    return _pinned_get(url, resolver, 0, allowed, allow_redirects, accept, api_version, read_body, timeout)
+    req_budget = float(REQUEST_TIMEOUT) if timeout is None else min(float(REQUEST_TIMEOUT), float(timeout))
+    if req_budget <= 0:
+        raise OwlogError(Exit.PATH, "Discovery request timed out.")
+    deadline = time.monotonic() + req_budget
+    return _pinned_get(url, resolver, 0, allowed, allow_redirects, accept, api_version, read_body, deadline)
+
+
+def _remaining_or_timeout(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Discovery request timed out.")
+    return remaining
+
+
+def _set_socket_deadline(sock, deadline: float) -> float:
+    remaining = _remaining_or_timeout(deadline)
+    if sock is not None and hasattr(sock, "settimeout"):
+        sock.settimeout(remaining)
+    return remaining
+
+
+def _read_bounded(response, deadline: float, limit: int, *, sock=None) -> bytes:
+    """Read up to limit bytes while strictly enforcing a total wall-clock deadline."""
+    chunks = bytearray()
+    use_read1 = isinstance(response, http.client.HTTPResponse)
+    while len(chunks) < limit:
+        _set_socket_deadline(sock, deadline)
+        want = min(8192, limit - len(chunks))
+        part = response.read1(want) if use_read1 else response.read(want)
+        if not part:
+            break
+        chunks.extend(part)
+        if not use_read1:
+            break
+    return bytes(chunks)
 
 
 def _pinned_get(
@@ -375,20 +535,36 @@ def _pinned_get(
     accept: str = "application/vnd.github+json",
     api_version: str | None = None,
     read_body=None,
-    timeout: float | None = None,
+    deadline: float | None = None,
 ) -> tuple[int, dict[str, str], bytes]:
     validate_destination(url, allowed)
+    if deadline is None:
+        deadline = time.monotonic() + float(REQUEST_TIMEOUT)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise OwlogError(Exit.PATH, "Discovery request timed out.")
     parsed = urllib.parse.urlsplit(url)
     host = (parsed.hostname or "").casefold().rstrip(".")
-    req_timeout = REQUEST_TIMEOUT if timeout is None else max(0.05, min(REQUEST_TIMEOUT, float(timeout)))
-    dns_timeout = min(DNS_TIMEOUT, req_timeout)
-    ip = _first_public_ip(host, resolver, allowed, timeout=dns_timeout)
+    dns_deadline = min(deadline, time.monotonic() + DNS_TIMEOUT)
+    try:
+        ip = _first_public_ip(host, resolver, allowed, timeout=min(DNS_TIMEOUT, remaining), deadline=dns_deadline)
+    except TimeoutError as exc:
+        raise OwlogError(Exit.PATH, "Discovery request timed out.") from exc
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise OwlogError(Exit.PATH, "Discovery request timed out.")
     context = ssl.create_default_context()
-    connection = http.client.HTTPSConnection(host, 443, timeout=req_timeout, context=context)
+    connection = http.client.HTTPSConnection(host, 443, timeout=remaining, context=context)
 
     def connect() -> None:
-        raw = socket.create_connection((str(ip), 443), req_timeout)
-        connection.sock = context.wrap_socket(raw, server_hostname=host)
+        conn_remaining = _remaining_or_timeout(deadline)
+        raw = socket.create_connection((str(ip), 443), conn_remaining)
+        try:
+            _set_socket_deadline(raw, deadline)
+            connection.sock = context.wrap_socket(raw, server_hostname=host)
+        except BaseException:
+            raw.close()
+            raise
 
     connection.connect = connect  # type: ignore[method-assign]
     path = parsed.path or "/"
@@ -399,28 +575,36 @@ def _pinned_get(
         request_headers = {"User-Agent": USER_AGENT, "Accept": accept}
         if api_version is not None:
             request_headers["X-GitHub-Api-Version"] = api_version
+        _remaining_or_timeout(deadline)
         connection.request("GET", path, headers=request_headers)
+        _set_socket_deadline(connection.sock, deadline)
         with closing(connection.getresponse()) as response:
             status = response.status
             headers = {key.casefold(): value for key, value in response.getheaders()}
             if status in {301, 302, 303, 307, 308}:
                 if not allow_redirects:
                     return status, headers, b""
-                response.read(MAX_RESPONSE_BYTES + 1)
+                _read_bounded(response, deadline, MAX_RESPONSE_BYTES + 1, sock=connection.sock)
                 location = headers.get("location") or ""
                 if hops >= 2 or not location:
                     raise OwlogError(Exit.PATH, "Refusing a long redirect chain.")
                 redirect_target = urllib.parse.urljoin(url, location)
             else:
-                body = read_body(response) if read_body is not None else response.read(MAX_RESPONSE_BYTES + 1)
+                body = (
+                    read_body(response)
+                    if read_body is not None
+                    else _read_bounded(response, deadline, MAX_RESPONSE_BYTES + 1, sock=connection.sock)
+                )
     except OwlogError:
         raise
-    except (http.client.HTTPException, TimeoutError, OSError, ssl.SSLError) as exc:
+    except TimeoutError as exc:
+        raise OwlogError(Exit.PATH, "Discovery request timed out.") from exc
+    except (http.client.HTTPException, OSError, ssl.SSLError) as exc:
         raise OwlogError(Exit.PATH, "Discovery request failed.") from exc
     finally:
         connection.close()
     if redirect_target is not None:
-        return _pinned_get(redirect_target, resolver, hops + 1, allowed, allow_redirects, accept, api_version, read_body, timeout)
+        return _pinned_get(redirect_target, resolver, hops + 1, allowed, allow_redirects, accept, api_version, read_body, deadline)
     if len(body) > MAX_RESPONSE_BYTES:
         raise OwlogError(Exit.PATH, "Discovery response is larger than the byte cap.")
     return status, headers, body
@@ -432,24 +616,16 @@ def _first_public_ip(
     allowed: frozenset[str] | None = None,
     *,
     timeout: float = DNS_TIMEOUT,
+    deadline: float | None = None,
 ) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
-    """Resolve once and return the address the connection will use."""
-    validate_destination(f"https://{host}/", allowed)
-    previous = socket.getdefaulttimeout()
-    socket.setdefaulttimeout(timeout)
-    try:
-        lookup = resolver or socket.getaddrinfo
-        try:
-            answers = lookup(host, 443, type=socket.SOCK_STREAM)
-        except socket.gaierror as exc:
-            raise OwlogError(Exit.PATH, "Discovery host did not resolve.") from exc
-    finally:
-        socket.setdefaulttimeout(previous)
-    for item in answers:
-        address = ipaddress.ip_address(item[4][0])
-        if address.is_global:
-            return address
-    raise OwlogError(Exit.PATH, "Refusing a discovery host that resolves to a private address.")
+    """Resolve once within the deadline and return the validated public address the connection will use."""
+    effective_deadline = (
+        time.monotonic() + min(DNS_TIMEOUT, float(timeout))
+        if deadline is None
+        else min(deadline, time.monotonic() + min(DNS_TIMEOUT, float(timeout)))
+    )
+    ips = _resolve_public_ips(host, resolver, allowed, deadline=effective_deadline)
+    return ips[0]
 
 
 class _RedirectGuard(urllib.request.HTTPRedirectHandler):
@@ -778,13 +954,23 @@ def _get_bytes(url: str, transport, state: FetchState, resolver) -> bytes | None
         return None
     state.requests += 1
     try:
-        status, headers, body = transport(url, resolver=resolver)
+        if state.deadline and (transport is urllib_transport or getattr(transport, "_accepts_timeout", False)):
+            remaining = state.deadline - time.monotonic()
+            if remaining <= 0:
+                state.stopped = state.stopped or "deadline"
+                return None
+            status, headers, body = transport(url, resolver=resolver, timeout=remaining)
+        else:
+            status, headers, body = transport(url, resolver=resolver)
     except OwlogError as exc:
-        state.stopped = "network-failure"
+        if state.deadline and time.monotonic() >= state.deadline:
+            state.stopped = "deadline"
+        else:
+            state.stopped = "network-failure"
         state.errors.append(exc.message)
         return None
     except (urllib.error.URLError, TimeoutError, OSError):
-        state.stopped = "network-failure"
+        state.stopped = "deadline" if (state.deadline and time.monotonic() >= state.deadline) else "network-failure"
         state.errors.append("discovery request failed")
         return None
     state.response_bytes += len(body)

@@ -100,10 +100,15 @@ class ResearchBudget:
             self.stopped = "response byte limit"
             raise OwlogError(Exit.PATH, "Shared response body limit reached.")
         chunks = bytearray()
+        raw_fp = getattr(response, "fp", None)
+        raw_sock = getattr(getattr(raw_fp, "raw", None), "_sock", None)
         while not response.isclosed() and len(chunks) < accepted:
-            if self.clock() >= self.deadline:
+            remaining = self.deadline - self.clock()
+            if remaining <= 0:
                 self.stopped = "time limit"
                 raise TimeoutError("Shared research deadline reached.")
+            if raw_sock is not None and hasattr(raw_sock, "settimeout"):
+                raw_sock.settimeout(remaining)
             part = response.read1(min(8192, accepted - len(chunks)))
             self.bytes += len(part)
             if not part:
@@ -134,16 +139,22 @@ class ResearchBudget:
                 # Redirects would be unmetered nested GETs. Only fixed provider
                 # endpoints and the engine's pinned content are fetched.
                 raw_readme = host == "api.github.com" and "/readme?" in url
-                status, headers, body = discover.urllib_transport(
-                    url,
-                    allowed=permitted,
-                    resolver=resolver,
-                    allow_redirects=False,
-                    read_body=self._read,
-                    accept="application/vnd.github.raw+json" if raw_readme else "application/vnd.github+json",
-                    api_version="2026-03-10" if host == "api.github.com" else None,
-                    timeout=remaining,
-                )
+                try:
+                    status, headers, body = discover.urllib_transport(
+                        url,
+                        allowed=permitted,
+                        resolver=resolver,
+                        allow_redirects=False,
+                        read_body=self._read,
+                        accept="application/vnd.github.raw+json" if raw_readme else "application/vnd.github+json",
+                        api_version="2026-03-10" if host == "api.github.com" else None,
+                        timeout=remaining,
+                    )
+                except OwlogError:
+                    if self.clock() >= self.deadline:
+                        self.stopped = "time limit"
+                        raise TimeoutError("Shared research deadline reached.")
+                    raise
             else:
                 status, headers, body = self.transport(url)
                 remaining_bytes = min(discover.MAX_RESPONSE_BYTES, self.profile.response_bytes - self.bytes)

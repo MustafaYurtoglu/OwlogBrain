@@ -28,7 +28,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from owlog import context, evidence, git_fingerprint, identity, lifecycle, markdown, platform_compat, security, unified
+from owlog import context, discover, evidence, git_fingerprint, identity, lifecycle, markdown, platform_compat, security, unified
 from owlog.errors import Exit, OwlogError
 from owlog.store import ensure_home
 from tests.helpers import IS_WINDOWS, git_repo, make_dir_link, run_cli
@@ -690,6 +690,266 @@ class PosixAncestorAndDescriptorOwnershipTests(unittest.TestCase):
                     with security.open_verified_read(home, note):
                         self.fail("Must not yield unverified stream.")
             self.assertEqual(len(closed), 1)
+
+
+class DnsDeadlineHardeningTests(unittest.TestCase):
+    def test_successful_subprocess_dns_resolution_and_pinning(self) -> None:
+        helper = 'import json, sys; assert sys.argv[1] == "api.github.com"; print(json.dumps(["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"]))'
+        with mock.patch("owlog.discover._DNS_HELPER_CODE", helper):
+            ip = discover._first_public_ip("api.github.com", None, timeout=2.0)
+            self.assertEqual(str(ip), "93.184.216.34")
+            discover.assert_public("api.github.com", None, timeout=2.0)
+
+        # Verify _pinned_get pins TCP connection to the exact validated IP and uses remaining timeout.
+        connect_calls: list[tuple[tuple[str, int], float]] = []
+
+        class _FakeConn:
+            def __init__(self, host, port, timeout=None, context=None):
+                self.host = host
+                self.timeout = timeout
+                self.sock = None
+
+            def request(self, method, path, headers=None):
+                self.connect()
+
+            def getresponse(self):
+                resp = mock.Mock()
+                resp.status = 200
+                resp.getheaders.return_value = []
+                resp.read.return_value = b"ok"
+                return resp
+
+            def close(self):
+                pass
+
+        def fake_create_conn(addr, timeout):
+            connect_calls.append((addr, timeout))
+            return mock.Mock()
+
+        with (
+            mock.patch("owlog.discover._DNS_HELPER_CODE", helper),
+            mock.patch("owlog.discover.http.client.HTTPSConnection", _FakeConn),
+            mock.patch("owlog.discover.socket.create_connection", side_effect=fake_create_conn),
+            mock.patch("owlog.discover.ssl.create_default_context") as ssl_ctx,
+        ):
+            ssl_ctx.return_value.wrap_socket.return_value = mock.Mock()
+            status, _headers, body = discover.urllib_transport("https://api.github.com/ping", timeout=3.0)
+        self.assertEqual((status, body), (200, b"ok"))
+        self.assertEqual(len(connect_calls), 1)
+        self.assertEqual(connect_calls[0][0], ("93.184.216.34", 443))
+        self.assertGreater(connect_calls[0][1], 0.0)
+        self.assertLessEqual(connect_calls[0][1], 3.0)
+
+    def test_dns_resolver_timeout_kills_hung_subprocess_without_orphan(self) -> None:
+        # Real sleeping subprocess simulates a blocked C getaddrinfo() call that ignores socket timeouts.
+        with tempfile.TemporaryDirectory() as raw:
+            pid_file = Path(raw) / "dns.pid"
+            hung_helper = (
+                "import pathlib, sys, time\n"
+                f"pathlib.Path({str(pid_file)!r}).write_text(str(__import__('os').getpid()), encoding='utf-8')\n"
+                "time.sleep(30)\n"
+            )
+            started = time.monotonic()
+            with mock.patch("owlog.discover._DNS_HELPER_CODE", hung_helper):
+                with self.assertRaisesRegex(OwlogError, "timed out"):
+                    discover.urllib_transport("https://api.github.com/hung-dns", timeout=0.35)
+            elapsed = time.monotonic() - started
+            self.assertLess(elapsed, 4.0)
+            if pid_file.exists():
+                pid = int(pid_file.read_text(encoding="utf-8").strip())
+                # Verify the hung resolver subprocess is no longer alive (no orphan process).
+                if IS_WINDOWS:
+                    probe = subprocess.run(
+                        ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotIn(str(pid), probe.stdout)
+                else:
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(pid, 0)
+
+    def test_private_prohibited_and_mixed_ip_responses_rejected(self) -> None:
+        prohibited = (
+            "127.0.0.1",
+            "::1",
+            "10.0.0.1",
+            "172.16.0.5",
+            "192.168.1.1",
+            "100.64.0.1",
+            "169.254.169.254",
+            "fe80::1",
+            "fe80::1%eth0",
+            "0.0.0.0",
+            "::",
+            "224.0.0.1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:8.8.8.8",
+        )
+        for bad_ip in prohibited:
+            with self.subTest(ip=bad_ip):
+                resolver = lambda h, p, type=0, addr=bad_ip: [(None, None, None, None, (addr, p))]
+                with self.assertRaises(OwlogError):
+                    discover._first_public_ip("api.github.com", resolver)
+                with self.assertRaises(OwlogError):
+                    discover.assert_public("api.github.com", resolver)
+
+        # Dual-record response mixing a public IP and a private IP must be rejected fail-closed.
+        mixed = lambda h, p, type=0: [
+            (None, None, None, None, ("93.184.216.34", p)),
+            (None, None, None, None, ("127.0.0.1", p)),
+        ]
+        with self.assertRaisesRegex(OwlogError, "private address"):
+            discover._first_public_ip("api.github.com", mixed)
+
+    def test_dns_failures_and_malformed_responses_fail_closed(self) -> None:
+        # 1. Subprocess exits with gaierror code 2.
+        with mock.patch("owlog.discover._DNS_HELPER_CODE", "raise SystemExit(2)"):
+            with self.assertRaisesRegex(OwlogError, "did not resolve"):
+                discover._first_public_ip("api.github.com", None, timeout=2.0)
+
+        # 2. Malformed subprocess payloads.
+        malformed_payloads = (
+            b"not-json",
+            b"{}",
+            b"[]",
+            b"[123]",
+            b'["not-an-ip"]',
+            json.dumps(["93.184.216.34"] * 33).encode("utf-8"),
+        )
+        for payload in malformed_payloads:
+            with self.subTest(payload=payload[:32]):
+                with mock.patch("owlog.discover.bounded_command", return_value=payload):
+                    with self.assertRaisesRegex(OwlogError, "malformed"):
+                        discover._first_public_ip("api.github.com", None, timeout=2.0)
+
+        # 3. Malformed custom resolver return shapes and gaierror.
+        import socket as _socket
+
+        def raise_gai(_h, _p, type=0):
+            raise _socket.gaierror("NXDOMAIN")
+
+        with self.assertRaisesRegex(OwlogError, "did not resolve"):
+            discover._first_public_ip("api.github.com", raise_gai)
+
+        with self.assertRaisesRegex(OwlogError, "malformed"):
+            discover._first_public_ip("api.github.com", lambda _h, _p, type=0: [("bad-tuple",)])
+
+        # 4. Expired budget rejected immediately without spawning subprocess.
+        with mock.patch("owlog.discover.bounded_command") as bc:
+            with self.assertRaisesRegex(OwlogError, "timed out"):
+                discover.urllib_transport("https://api.github.com/test", timeout=0.0)
+            bc.assert_not_called()
+
+    def test_shared_deadline_and_windows_dns_env_isolation(self) -> None:
+        # 1. ResearchBudget marks 'time limit' and raises TimeoutError when DNS exhausts shared deadline without SIGALRM.
+        hung_helper = "import time; time.sleep(10)"
+        profile = unified.Profile(3, 1024, 0.3, 1750)
+        budget = unified.ResearchBudget(profile, started=time.monotonic())
+        started = time.monotonic()
+        with (
+            mock.patch("owlog.platform_compat.supports_sigalrm_deadline", return_value=False),
+            mock.patch("owlog.discover._DNS_HELPER_CODE", hung_helper),
+        ):
+            with self.assertRaises(TimeoutError):
+                budget.get("https://api.github.com/search/repositories")
+        self.assertLess(time.monotonic() - started, 4.0)
+        self.assertEqual(budget.stopped, "time limit")
+        self.assertEqual(budget.requests, 1)
+
+        # 2. _safe_dns_env strips secrets on both Windows and POSIX while preserving Winsock essentials on Windows.
+        with mock.patch.dict(
+            os.environ,
+            {
+                "OPENAI_API_KEY": "sk-secret-dns-test-1234567890",
+                "GITHUB_TOKEN": "ghp_secret012345678901234567890123456789",
+                "SYSTEMROOT": r"C:\Windows",
+                "WINDIR": r"C:\Windows",
+                "COMSPEC": r"C:\Windows\System32\cmd.exe",
+                "SYSTEMDRIVE": "C:",
+            },
+            clear=False,
+        ):
+            win_env = discover._safe_dns_env(is_windows=True)
+            self.assertNotIn("OPENAI_API_KEY", win_env)
+            self.assertNotIn("GITHUB_TOKEN", win_env)
+            self.assertEqual(win_env["SYSTEMROOT"], r"C:\Windows")
+            self.assertEqual(win_env["WINDIR"], r"C:\Windows")
+            posix_env = discover._safe_dns_env(is_windows=False)
+            self.assertEqual(posix_env, {})
+
+        # 3. Offline-by-default discover.suggest never invokes DNS subprocess.
+        with tempfile.TemporaryDirectory() as raw:
+            proj = Path(raw) / "proj"
+            proj.mkdir()
+            (proj / "pyproject.toml").write_text("[project]\nname='demo'\n", encoding="utf-8")
+            with mock.patch("owlog.discover.bounded_command") as bc:
+                report = discover.suggest(proj, task="testing", online=False)
+            self.assertEqual(report["mode"], "offline")
+            bc.assert_not_called()
+
+    def test_slow_streaming_response_and_redirect_hops_cannot_extend_deadline(self) -> None:
+        # 1. Trickling HTTPResponse chunks cannot reset the total wall-clock deadline in _read_bounded.
+        now = [100.0]
+        timeouts_set: list[float] = []
+
+        class _FakeSock:
+            def settimeout(self, value: float) -> None:
+                timeouts_set.append(value)
+
+        class _SlowHTTPResponse(discover.http.client.HTTPResponse):
+            def __init__(self) -> None:
+                pass
+
+            def read1(self, n: int = -1) -> bytes:
+                now[0] += 0.4
+                return b"a"
+
+        with mock.patch("owlog.discover.time.monotonic", side_effect=lambda: now[0]):
+            with self.assertRaisesRegex(TimeoutError, "timed out"):
+                discover._read_bounded(_SlowHTTPResponse(), deadline=101.0, limit=1024, sock=_FakeSock())
+        self.assertGreaterEqual(len(timeouts_set), 2)
+        self.assertLess(timeouts_set[-1], timeouts_set[0])  # Remaining timeout strictly shrinks per chunk.
+
+        # 2. Redirect hop inherits the original monotonic deadline (never resets timeout).
+        now2 = [200.0]
+        observed_timeouts: list[float] = []
+
+        def fake_first_ip(host, resolver, allowed=None, *, timeout=2.0, deadline=None):
+            observed_timeouts.append(deadline - now2[0])
+            now2[0] += 0.6
+            return discover.ipaddress.ip_address("93.184.216.34")
+
+        class _RedirectConn:
+            def __init__(self, host, port, timeout=None, context=None):
+                self.sock = None
+
+            def request(self, method, path, headers=None):
+                pass
+
+            def getresponse(self):
+                resp = mock.Mock()
+                resp.status = 302
+                resp.getheaders.return_value = [("Location", "https://raw.githubusercontent.com/org/repo/main/SKILL.md")]
+                resp.read.return_value = b""
+                return resp
+
+            def close(self):
+                pass
+
+        with (
+            mock.patch("owlog.discover.time.monotonic", side_effect=lambda: now2[0]),
+            mock.patch("owlog.discover._first_public_ip", side_effect=fake_first_ip),
+            mock.patch("owlog.discover.http.client.HTTPSConnection", _RedirectConn),
+        ):
+            with self.assertRaisesRegex(OwlogError, "timed out"):
+                discover.urllib_transport("https://api.github.com/hop1", timeout=1.0)
+        # First hop had 1.0s left, consumed 0.6s; second hop got 0.4s left and expired before connect.
+        self.assertEqual(len(observed_timeouts), 2)
+        self.assertAlmostEqual(observed_timeouts[0], 1.0, places=3)
+        self.assertAlmostEqual(observed_timeouts[1], 0.4, places=3)
 
 
 if __name__ == "__main__":

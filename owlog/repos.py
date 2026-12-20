@@ -267,14 +267,17 @@ def _finish(report: dict, online: bool, state: FetchState, decision: str) -> dic
     return report
 
 
-def _transport(url: str, *, resolver=None):
+def _transport(url: str, *, resolver=None, timeout: float | None = None):
     # Query and header strings are fixed by the caller. In particular, do not
     # follow a Location supplied by GitHub, even back to another GitHub endpoint.
     accept = "application/vnd.github.raw+json" if "/readme?" in url else "application/vnd.github+json"
     return urllib_transport(
         url, resolver=resolver, allowed=_HOST, allow_redirects=False,
-        accept=accept, api_version="2026-03-10",
+        accept=accept, api_version="2026-03-10", timeout=timeout,
     )
+
+
+_transport._accepts_timeout = True  # type: ignore[attr-defined]
 
 
 def _technologies(stack: Stack) -> list[str]:
