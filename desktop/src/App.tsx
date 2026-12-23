@@ -128,7 +128,7 @@ export function App() {
     }
   }, [sidebarCollapsed]);
 
-  const loadCoreData = useCallback(async (restart = false) => {
+  const loadCoreData = useCallback(async (restart = false, selectProjectId?: string) => {
     setBusy(true);
     setError(null);
     try {
@@ -138,11 +138,14 @@ export function App() {
       ]);
       setSnapshot(snap);
       setProjects(projList.projects);
-      setActiveProjectId((prev) =>
-        prev && projList.projects.some((p) => p.project_id === prev)
+      setActiveProjectId((prev) => {
+        if (selectProjectId && projList.projects.some((p) => p.project_id === selectProjectId)) {
+          return selectProjectId;
+        }
+        return prev && projList.projects.some((p) => p.project_id === prev)
           ? prev
-          : projList.projects[0]?.project_id ?? null
-      );
+          : projList.projects[0]?.project_id ?? null;
+      });
       setEngineState("ready");
     } catch (err) {
       setError(normalizeError(err));
@@ -289,6 +292,9 @@ export function App() {
               projects={projects}
               activeProjectId={activeProjectId}
               onSelectProject={(project) => setActiveProjectId(project.project_id)}
+              onProjectEnrolled={async (projectId) => {
+                await loadCoreData(false, projectId);
+              }}
               loading={engineState === "loading"}
               locale={locale}
             />

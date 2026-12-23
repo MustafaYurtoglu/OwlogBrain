@@ -1,14 +1,18 @@
-//! Explicitly typed, read-only Tauri IPC commands for Phase 11.4.
+//! Explicitly typed Tauri IPC commands for Phase 11.5.1.
 //!
 //! No generic RPC forwarding, no shell execution, no arbitrary CLI pass-through,
-//! and no mutating or online operations are exposed.
+//! and no arbitrary filesystem writes are exposed. Mutating actions require a
+//! two-phase preview and a Rust-owned, short-lived, single-use approval token.
 
+use crate::approval::ApprovalManager;
 use crate::worker::{WorkerError, WorkerSupervisor, DEFAULT_TIMEOUT};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
-use tauri::State;
+use std::process::Command;
+use std::sync::mpsc;
+use tauri::{AppHandle, State};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -343,6 +347,88 @@ pub struct LaunchPreviewOptions {
     pub lang: Option<String>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DuplicateProjectCandidate {
+    pub project_id: String,
+    pub name: String,
+    pub paths: Vec<String>,
+    pub origin: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawEnrollmentPreview {
+    project_path: String,
+    folder_name: String,
+    project_id: String,
+    home: String,
+    home_source: String,
+    home_exists: bool,
+    custom_home: Option<String>,
+    is_git_repo: bool,
+    origin: Option<String>,
+    status: String,
+    recommended_action: String,
+    can_apply: bool,
+    blocking_reason: String,
+    requires_share_confirmation: bool,
+    existing_project_id: Option<String>,
+    share_with: Option<String>,
+    duplicates: Vec<DuplicateProjectCandidate>,
+    planned_creates: Vec<String>,
+    will_modify_agents: bool,
+    will_install_skills: bool,
+    will_configure_mcp: bool,
+    will_enable_hooks: bool,
+    preview_digest: String,
+    writes: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProjectEnrollmentPreview {
+    pub project_path: String,
+    pub folder_name: String,
+    pub project_id: String,
+    pub home: String,
+    pub home_source: String,
+    pub home_exists: bool,
+    pub custom_home: Option<String>,
+    pub is_git_repo: bool,
+    pub origin: Option<String>,
+    pub status: String,
+    pub recommended_action: String,
+    pub can_apply: bool,
+    pub blocking_reason: String,
+    pub requires_share_confirmation: bool,
+    pub existing_project_id: Option<String>,
+    pub share_with: Option<String>,
+    pub duplicates: Vec<DuplicateProjectCandidate>,
+    pub planned_creates: Vec<String>,
+    pub will_modify_agents: bool,
+    pub will_install_skills: bool,
+    pub will_configure_mcp: bool,
+    pub will_enable_hooks: bool,
+    pub preview_digest: String,
+    pub approval_token: Option<String>,
+    pub approval_expires_in_secs: Option<u64>,
+    pub writes: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectEnrollmentResult {
+    pub status: String,
+    pub project_id: String,
+    pub project_path: String,
+    pub folder_name: String,
+    pub home: String,
+    pub home_source: String,
+    pub shared: bool,
+    pub created_files: Vec<String>,
+    pub writes: bool,
+}
+
 fn validate_project_path(raw: &str) -> Result<String, WorkerError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 4096 || trimmed.contains('\0') {
@@ -476,7 +562,9 @@ pub fn get_desktop_snapshot(
 #[tauri::command]
 pub fn restart_engine(
     supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
 ) -> Result<DesktopSnapshot, WorkerError> {
+    approvals.clear_all();
     supervisor.restart()?;
     collect_snapshot(&supervisor)
 }
@@ -674,4 +762,248 @@ pub fn get_launch_preview_options() -> LaunchPreviewOptions {
         .ok()
         .filter(|v| matches!(v.as_str(), "en" | "tr"));
     LaunchPreviewOptions { view, theme, lang }
+}
+
+fn validate_share_with(raw: Option<String>) -> Result<Option<String>, WorkerError> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > 64 || !trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err(WorkerError::new(
+            "INVALID_PROJECT_ID",
+            "Selected project identifier is invalid.",
+            "Choose an existing project from the preview list.",
+            vec![],
+        ));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+#[tauri::command]
+pub fn pick_project_folder(app: AppHandle) -> Result<Option<String>, WorkerError> {
+    let (tx, rx) = mpsc::channel();
+    app.run_on_main_thread(move || {
+        let picked = rfd::FileDialog::new()
+            .set_title("Choose a project folder")
+            .pick_folder()
+            .map(|p| p.to_string_lossy().to_string());
+        let _ = tx.send(picked);
+    })
+    .map_err(|err| {
+        WorkerError::new(
+            "FOLDER_PICKER_ERROR",
+            format!("Unable to open the system folder picker: {err}"),
+            "Try again from the Projects screen.",
+            vec![],
+        )
+    })?;
+
+    rx.recv().map_err(|_| {
+        WorkerError::new(
+            "FOLDER_PICKER_CANCELLED",
+            "Folder selection was interrupted.",
+            "Try clicking Add Project again.",
+            vec![],
+        )
+    })
+}
+
+#[tauri::command]
+pub fn preview_project_enrollment(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    project_path: String,
+    share_with: Option<String>,
+) -> Result<ProjectEnrollmentPreview, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let valid_share = validate_share_with(share_with)?;
+
+    let mut params = serde_json::Map::new();
+    params.insert("project_path".into(), Value::String(valid_path));
+    if let Some(ref sid) = valid_share {
+        params.insert("share_with".into(), Value::String(sid.clone()));
+    }
+
+    let raw: RawEnrollmentPreview = supervisor.call_typed(
+        "project.enroll.preview",
+        Value::Object(params),
+        DEFAULT_TIMEOUT,
+    )?;
+
+    let (approval_token, approval_expires_in_secs) = if raw.can_apply {
+        let params_digest = ApprovalManager::enrollment_params_digest(raw.share_with.as_deref());
+        let (tok, ttl) = approvals.issue(
+            "project.enroll.apply",
+            &raw.project_path,
+            &raw.project_id,
+            &params_digest,
+            &raw.preview_digest,
+        )?;
+        (Some(tok), Some(ttl))
+    } else {
+        (None, None)
+    };
+
+    Ok(ProjectEnrollmentPreview {
+        project_path: raw.project_path,
+        folder_name: raw.folder_name,
+        project_id: raw.project_id,
+        home: raw.home,
+        home_source: raw.home_source,
+        home_exists: raw.home_exists,
+        custom_home: raw.custom_home,
+        is_git_repo: raw.is_git_repo,
+        origin: raw.origin,
+        status: raw.status,
+        recommended_action: raw.recommended_action,
+        can_apply: raw.can_apply,
+        blocking_reason: raw.blocking_reason,
+        requires_share_confirmation: raw.requires_share_confirmation,
+        existing_project_id: raw.existing_project_id,
+        share_with: raw.share_with,
+        duplicates: raw.duplicates,
+        planned_creates: raw.planned_creates,
+        will_modify_agents: raw.will_modify_agents,
+        will_install_skills: raw.will_install_skills,
+        will_configure_mcp: raw.will_configure_mcp,
+        will_enable_hooks: raw.will_enable_hooks,
+        preview_digest: raw.preview_digest,
+        approval_token,
+        approval_expires_in_secs,
+        writes: raw.writes,
+    })
+}
+
+#[tauri::command]
+pub fn cancel_enrollment_preview(
+    approvals: State<'_, ApprovalManager>,
+    approval_token: String,
+) -> bool {
+    approvals.cancel(&approval_token)
+}
+
+#[tauri::command]
+pub fn confirm_project_enrollment(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    approval_token: String,
+    project_path: String,
+    project_id: String,
+    share_with: Option<String>,
+    preview_digest: String,
+) -> Result<ProjectEnrollmentResult, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let valid_share = validate_share_with(share_with)?;
+    let _guard = approvals.mutation_guard()?;
+
+    let params_digest = ApprovalManager::enrollment_params_digest(valid_share.as_deref());
+    approvals.consume(
+        &approval_token,
+        "project.enroll.apply",
+        &valid_path,
+        project_id.trim(),
+        &params_digest,
+        preview_digest.trim(),
+    )?;
+
+    let mut params = serde_json::Map::new();
+    params.insert("project_path".into(), Value::String(valid_path));
+    params.insert(
+        "expected_preview_digest".into(),
+        Value::String(preview_digest.trim().to_string()),
+    );
+    if let Some(sid) = valid_share {
+        params.insert("share_with".into(), Value::String(sid));
+    }
+
+    supervisor.call_typed(
+        "project.enroll.apply",
+        Value::Object(params),
+        DEFAULT_TIMEOUT,
+    )
+}
+
+#[tauri::command]
+pub fn open_registered_project_folder(
+    supervisor: State<'_, WorkerSupervisor>,
+    project_path: String,
+) -> Result<(), WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let candidate = Path::new(&valid_path);
+    let meta = std::fs::symlink_metadata(candidate).map_err(|_| {
+        WorkerError::new(
+            "FOLDER_MISSING",
+            "This project folder could not be found on disk.",
+            "It may have been moved or renamed.",
+            vec![],
+        )
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(WorkerError::new(
+            "INVALID_FOLDER",
+            "Refusing to open a symlink or non-directory path.",
+            "Select a regular registered project folder.",
+            vec![],
+        ));
+    }
+    let canonical = std::fs::canonicalize(candidate).map_err(|_| {
+        WorkerError::new(
+            "FOLDER_UNREACHABLE",
+            "Unable to resolve the project folder path.",
+            "Check folder permissions and try again.",
+            vec![],
+        )
+    })?;
+
+    // Strictly verify the requested folder belongs to a registered Owlog project.
+    let list: RawProjectsList = supervisor.call_typed("projects.list", json!({}), DEFAULT_TIMEOUT)?;
+    let is_registered = list.projects.iter().any(|proj| {
+        proj.paths.iter().any(|registered| {
+            let reg_is_link = std::fs::symlink_metadata(registered)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(true);
+            !reg_is_link
+                && std::fs::canonicalize(registered)
+                    .map(|p| p == canonical)
+                    .unwrap_or(false)
+        })
+    });
+    if !is_registered {
+        return Err(WorkerError::new(
+            "UNREGISTERED_FOLDER",
+            "Only registered OwlogBrain project folders can be opened from this action.",
+            "Add the project first.",
+            vec![],
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    let status = Command::new("/usr/bin/open")
+        .arg("--")
+        .arg(&canonical)
+        .status();
+
+    #[cfg(target_os = "windows")]
+    let status = {
+        let raw_win = canonical.to_string_lossy();
+        let display = raw_win.strip_prefix(r"\\?\").unwrap_or(&raw_win);
+        Command::new("explorer.exe").arg(display).status()
+    };
+
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let status = Command::new("xdg-open").arg(&canonical).status();
+
+    match status {
+        Ok(exit) if exit.success() => Ok(()),
+        _ => Err(WorkerError::new(
+            "OPEN_FOLDER_FAILED",
+            "Unable to open this folder in your system file manager.",
+            "Check that the folder still exists.",
+            vec![],
+        )),
+    }
 }

@@ -1,10 +1,12 @@
-//! OwlogBrain Phase 11.3 Tauri v2 desktop foundation.
+//! OwlogBrain Phase 11.5.1 Tauri v2 desktop shell with approval-gated actions.
 
+mod approval;
 mod commands;
 mod process_control;
 mod protocol;
 mod worker;
 
+use approval::ApprovalManager;
 use std::path::PathBuf;
 use tauri::Manager;
 use worker::{RuntimePaths, WorkerError, WorkerSupervisor};
@@ -32,6 +34,7 @@ pub fn run() {
         .setup(|app| {
             let runtime = resolve_bundled_runtime(app);
             app.manage(WorkerSupervisor::new(runtime));
+            app.manage(ApprovalManager::new());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -44,6 +47,11 @@ pub fn run() {
             commands::get_checkpoints,
             commands::run_offline_discovery,
             commands::get_launch_preview_options,
+            commands::pick_project_folder,
+            commands::preview_project_enrollment,
+            commands::cancel_enrollment_preview,
+            commands::confirm_project_enrollment,
+            commands::open_registered_project_folder,
         ])
         .build(tauri::generate_context!())
         .expect("error while building OwlogBrain desktop shell");

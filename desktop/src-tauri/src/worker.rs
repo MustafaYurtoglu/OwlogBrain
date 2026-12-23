@@ -329,6 +329,7 @@ impl WorkerSupervisor {
             .arg("-X")
             .arg("utf8=1")
             .arg(&rt.worker_script)
+            .arg("--allow-approved-writes")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -476,7 +477,9 @@ impl WorkerSupervisor {
             }
         };
 
-        if init.protocol_version != PROTOCOL_VERSION || init.mode != "read-only" {
+        if init.protocol_version != PROTOCOL_VERSION
+            || !matches!(init.mode.as_str(), "read-only" | "approved-writes")
+        {
             let diags = worker.diagnostics();
             worker.shutdown_gracefully();
             return Err(WorkerError::new(
@@ -539,7 +542,7 @@ mod tests {
             .expect("system.version");
         assert_eq!(ver["python_version"], "3.13.18");
         assert_eq!(ver["protocol_version"], "1.0");
-        assert_eq!(ver["mode"], "read-only");
+        assert_eq!(ver["mode"], "approved-writes");
 
         let health: Value = sup
             .call_typed("system.health", json!({}), DEFAULT_TIMEOUT)

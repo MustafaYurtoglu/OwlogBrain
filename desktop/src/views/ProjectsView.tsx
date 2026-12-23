@@ -1,29 +1,148 @@
 import { useState } from "react";
-import { Check, FolderGit2, FolderPlus, GitBranch, History, Brain, Bot } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  AlertTriangle,
+  Bot,
+  Brain,
+  Check,
+  CheckCircle2,
+  FolderGit2,
+  FolderOpen,
+  FolderPlus,
+  GitBranch,
+  History,
+  X,
+} from "lucide-react";
 import { Button } from "react-aria-components";
 import { BrandMark } from "../components/BrandMark";
-import { PhaseNotice } from "../components/PhaseNotice";
+import { EnrollmentDialog } from "../components/EnrollmentDialog";
 import { StatusBadge } from "../components/StatusBadge";
 import { translate, type TranslationKey } from "../i18n";
-import type { Locale, ProjectSummary } from "../types";
+import type {
+  Locale,
+  ProjectEnrollmentPreview,
+  ProjectEnrollmentResult,
+  ProjectSummary,
+} from "../types";
 
 interface ProjectsViewProps {
   projects: ProjectSummary[];
   activeProjectId: string | null;
   onSelectProject: (project: ProjectSummary) => void;
+  onProjectEnrolled: (projectId: string) => Promise<void>;
   loading: boolean;
   locale: Locale;
+}
+
+function extractMessage(err: unknown, fallback: string): string {
+  if (typeof err === "object" && err !== null && "message" in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === "string" && msg.trim()) return msg;
+  }
+  if (typeof err === "string" && err.trim()) return err;
+  return fallback;
 }
 
 export function ProjectsView({
   projects,
   activeProjectId,
   onSelectProject,
+  onProjectEnrolled,
   loading,
   locale,
 }: ProjectsViewProps) {
-  const [showAddNotice, setShowAddNotice] = useState(false);
   const t = (k: TranslationKey) => translate(locale, k);
+  const [picking, setPicking] = useState(false);
+  const [preview, setPreview] = useState<ProjectEnrollmentPreview | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [dialogError, setDialogError] = useState<string | null>(null);
+  const [banner, setBanner] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+
+  const loadPreview = async (projectPath: string, shareWith: string | null) => {
+    setPreviewBusy(true);
+    setDialogError(null);
+    try {
+      // Cancel any superseded pending approval token before replacing preview.
+      if (preview?.approval_token) {
+        void invoke("cancel_enrollment_preview", { approvalToken: preview.approval_token }).catch(() => {});
+      }
+      const next = await invoke<ProjectEnrollmentPreview>("preview_project_enrollment", {
+        projectPath,
+        shareWith,
+      });
+      setPreview(next);
+    } catch (err) {
+      const msg = extractMessage(err, "Unable to inspect the selected folder.");
+      if (preview) {
+        setDialogError(msg);
+      } else {
+        setBanner({ tone: "err", text: msg });
+      }
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
+
+  const handleAddProject = async () => {
+    setPicking(true);
+    setBanner(null);
+    setDialogError(null);
+    try {
+      const selected = await invoke<string | null>("pick_project_folder");
+      if (!selected) return; // Clean cancellation
+      await loadPreview(selected, null);
+    } catch (err) {
+      setBanner({ tone: "err", text: extractMessage(err, "Unable to open folder picker.") });
+    } finally {
+      setPicking(false);
+    }
+  };
+
+  const handleCancelDialog = () => {
+    if (preview?.approval_token) {
+      void invoke("cancel_enrollment_preview", { approvalToken: preview.approval_token }).catch(() => {});
+    }
+    setPreview(null);
+    setDialogError(null);
+  };
+
+  const handleConfirmEnrollment = async () => {
+    if (!preview || !preview.approval_token) return;
+    setApplying(true);
+    setDialogError(null);
+    try {
+      const result = await invoke<ProjectEnrollmentResult>("confirm_project_enrollment", {
+        approvalToken: preview.approval_token,
+        projectPath: preview.project_path,
+        projectId: preview.project_id,
+        shareWith: preview.share_with,
+        previewDigest: preview.preview_digest,
+      });
+      setPreview(null);
+      await onProjectEnrolled(result.project_id);
+      const msg =
+        result.status === "reconnected"
+          ? t("projects.reconnectedSuccess")
+          : result.shared
+            ? t("projects.sharedSuccess")
+            : t("projects.enrolledSuccess");
+      setBanner({ tone: "ok", text: `${result.folder_name}: ${msg}` });
+    } catch (err) {
+      setDialogError(extractMessage(err, "Could not complete project setup. Please refresh the preview."));
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const handleOpenFolder = async (projectPath: string) => {
+    setBanner(null);
+    try {
+      await invoke("open_registered_project_folder", { projectPath });
+    } catch (err) {
+      setBanner({ tone: "err", text: extractMessage(err, "Unable to open this project folder.") });
+    }
+  };
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
@@ -35,8 +154,9 @@ export function ProjectsView({
           </p>
         </div>
         <Button
-          onPress={() => setShowAddNotice((v) => !v)}
-          className="focus-ring inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-[13px] font-medium cursor-pointer"
+          isDisabled={picking || previewBusy}
+          onPress={() => void handleAddProject()}
+          className="focus-ring inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-[13px] font-medium cursor-pointer disabled:opacity-60"
           style={{ backgroundColor: "var(--primary)", color: "var(--primary-fg)" }}
         >
           <FolderPlus className="w-4 h-4" aria-hidden="true" />
@@ -44,12 +164,32 @@ export function ProjectsView({
         </Button>
       </div>
 
-      {showAddNotice && (
-        <PhaseNotice
-          title={t("projects.addDeferredTitle")}
-          body={t("projects.addDeferredBody")}
-          onDismiss={() => setShowAddNotice(false)}
-        />
+      {banner && (
+        <div
+          role={banner.tone === "err" ? "alert" : "status"}
+          className="rounded-xl border px-4 py-3 flex items-center justify-between gap-3 text-xs"
+          style={{
+            backgroundColor: banner.tone === "ok" ? "var(--ok-bg)" : "var(--err-bg)",
+            borderColor: banner.tone === "ok" ? "var(--ok-border)" : "var(--err-border)",
+            color: banner.tone === "ok" ? "var(--ok-fg)" : "var(--err-fg)",
+          }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {banner.tone === "ok" ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+            )}
+            <span>{banner.text}</span>
+          </div>
+          <Button
+            aria-label={t("projects.enrollCancel")}
+            onPress={() => setBanner(null)}
+            className="focus-ring p-1 rounded cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </Button>
+        </div>
       )}
 
       {loading && projects.length === 0 ? (
@@ -79,6 +219,17 @@ export function ProjectsView({
           >
             {t("projects.emptyActionNote")}
           </p>
+          <div>
+            <Button
+              isDisabled={picking || previewBusy}
+              onPress={() => void handleAddProject()}
+              className="focus-ring inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[13px] font-medium cursor-pointer disabled:opacity-60"
+              style={{ backgroundColor: "var(--primary)", color: "var(--primary-fg)" }}
+            >
+              <FolderPlus className="w-4 h-4" aria-hidden="true" />
+              {t("projects.add")}
+            </Button>
+          </div>
         </section>
       ) : (
         <ul className="space-y-2.5" aria-label={t("projects.title")}>
@@ -88,119 +239,154 @@ export function ProjectsView({
               project.checkpoint_status === "current"
                 ? "ok"
                 : project.checkpoint_status === "stale"
-                ? "warn"
-                : "neutral";
+                  ? "warn"
+                  : "neutral";
             const cpLabel =
               project.checkpoint_status === "current"
                 ? t("checkpoints.current")
                 : project.checkpoint_status === "stale"
-                ? t("checkpoints.stale")
-                : t("checkpoints.absent");
+                  ? t("checkpoints.stale")
+                  : t("checkpoints.absent");
             const integrationTone =
               project.integration === "applied"
                 ? "ok"
                 : project.integration === "attention"
-                ? "warn"
-                : "neutral";
+                  ? "warn"
+                  : "neutral";
             const integrationLabel =
               project.integration === "applied"
                 ? t("projects.enrolled")
                 : project.integration === "attention"
-                ? t("projects.attention")
-                : t("projects.notEnrolled");
+                  ? t("projects.attention")
+                  : t("projects.notEnrolled");
 
             return (
-              <li key={project.project_id}>
-                <Button
-                  onPress={() => onSelectProject(project)}
-                  aria-pressed={isSelected}
-                  className="focus-ring card w-full text-left rounded-xl p-4 cursor-pointer interactive-row block"
-                  style={{
-                    borderColor: isSelected ? "var(--accent)" : "var(--border)",
-                  }}
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="flex items-start gap-3 min-w-0">
-                      <div
-                        className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 mt-0.5"
-                        style={{
-                          backgroundColor: isSelected ? "var(--accent-soft)" : "var(--surface-subtle)",
-                          color: isSelected ? "var(--accent)" : "var(--text-muted)",
-                        }}
-                      >
-                        <FolderGit2 className="w-4 h-4" aria-hidden="true" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[14px] font-semibold tracking-tight">{project.name}</span>
-                          {isSelected && (
-                            <StatusBadge tone="accent">
-                              <Check className="w-3 h-3" aria-hidden="true" />
-                              {t("projects.selected")}
-                            </StatusBadge>
-                          )}
-                          {!project.exists && (
-                            <StatusBadge tone="err">{t("projects.missingDir")}</StatusBadge>
-                          )}
-                        </div>
-                        <p
-                          className="text-xs font-mono truncate mt-0.5 max-w-xl"
-                          style={{ color: "var(--text-muted)" }}
-                          title={project.primary_path}
-                        >
-                          {project.primary_path}
-                        </p>
-                        {project.origin && (
-                          <p
-                            className="text-[11px] flex items-center gap-1 mt-1 truncate max-w-lg"
-                            style={{ color: "var(--text-muted)" }}
-                          >
-                            <GitBranch className="w-3 h-3 shrink-0" aria-hidden="true" />
-                            <span className="truncate">{project.origin}</span>
-                          </p>
+              <li
+                key={project.project_id}
+                className="card rounded-xl p-4 space-y-3"
+                style={{
+                  borderColor: isSelected ? "var(--accent)" : "var(--border)",
+                }}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <Button
+                    onPress={() => onSelectProject(project)}
+                    aria-pressed={isSelected}
+                    className="focus-ring flex items-start gap-3 min-w-0 flex-1 text-left cursor-pointer rounded-lg"
+                  >
+                    <div
+                      className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 mt-0.5"
+                      style={{
+                        backgroundColor: isSelected ? "var(--accent-soft)" : "var(--surface-subtle)",
+                        color: isSelected ? "var(--accent)" : "var(--text-muted)",
+                      }}
+                    >
+                      <FolderGit2 className="w-4 h-4" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-[14px] font-semibold tracking-tight">{project.name}</span>
+                        {isSelected && (
+                          <StatusBadge tone="accent">
+                            <Check className="w-3 h-3" aria-hidden="true" />
+                            {t("projects.selected")}
+                          </StatusBadge>
+                        )}
+                        {!project.exists && (
+                          <StatusBadge tone="err">{t("projects.missingDir")}</StatusBadge>
                         )}
                       </div>
+                      <p
+                        className="text-xs font-mono truncate mt-0.5 max-w-xl"
+                        style={{ color: "var(--text-muted)" }}
+                        title={project.primary_path}
+                      >
+                        {project.primary_path}
+                      </p>
+                      {!project.exists && (
+                        <p className="text-[11px] mt-1" style={{ color: "var(--err-fg)" }}>
+                          {t("projects.missingHint")}
+                        </p>
+                      )}
+                      {project.origin && (
+                        <p
+                          className="text-[11px] flex items-center gap-1 mt-1 truncate max-w-lg"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          <GitBranch className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          <span className="truncate">{project.origin}</span>
+                        </p>
+                      )}
                     </div>
+                  </Button>
 
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <StatusBadge tone={integrationTone}>
-                        <Bot className="w-3 h-3" aria-hidden="true" />
-                        {integrationLabel}
-                      </StatusBadge>
-                      <StatusBadge tone={cpTone}>
-                        <History className="w-3 h-3" aria-hidden="true" />
-                        {project.checkpoint_phase
-                          ? `${cpLabel} · ${project.checkpoint_phase}`
-                          : cpLabel}
-                      </StatusBadge>
-                    </div>
+                  <div className="flex items-center gap-2 flex-wrap shrink-0">
+                    <StatusBadge tone={integrationTone}>
+                      <Bot className="w-3 h-3" aria-hidden="true" />
+                      {integrationLabel}
+                    </StatusBadge>
+                    <StatusBadge tone={cpTone}>
+                      <History className="w-3 h-3" aria-hidden="true" />
+                      {project.checkpoint_phase
+                        ? `${cpLabel} · ${project.checkpoint_phase}`
+                        : cpLabel}
+                    </StatusBadge>
+                    <Button
+                      isDisabled={!project.exists}
+                      onPress={() => void handleOpenFolder(project.primary_path)}
+                      className="focus-ring inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer interactive-row disabled:opacity-40 disabled:cursor-not-allowed"
+                      style={{
+                        backgroundColor: "var(--surface)",
+                        borderColor: "var(--border)",
+                        color: "var(--text-secondary)",
+                      }}
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                      {t("projects.openFolder")}
+                    </Button>
                   </div>
+                </div>
 
-                  <div
-                    className="mt-3 pt-3 border-t flex flex-wrap items-center justify-between gap-3 text-xs"
-                    style={{ borderColor: "var(--border)", color: "var(--text-secondary)" }}
-                  >
-                    <span className="inline-flex items-center gap-1.5">
-                      <Brain className="w-3.5 h-3.5" style={{ color: "var(--text-muted)" }} aria-hidden="true" />
-                      <span>
-                        {project.confirmed_memories} {t("projects.confirmedShort")}
-                        {project.observed_memories > 0
-                          ? ` · ${project.observed_memories} ${t("projects.observedShort")}`
-                          : ""}
-                      </span>
+                <div
+                  className="pt-3 border-t flex flex-wrap items-center justify-between gap-3 text-xs"
+                  style={{ borderColor: "var(--border)", color: "var(--text-secondary)" }}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Brain className="w-3.5 h-3.5" style={{ color: "var(--text-muted)" }} aria-hidden="true" />
+                    <span>
+                      {project.confirmed_memories} {t("projects.confirmedShort")}
+                      {project.observed_memories > 0
+                        ? ` · ${project.observed_memories} ${t("projects.observedShort")}`
+                        : ""}
                     </span>
-                    {project.checkpoint_task && (
-                      <span className="truncate max-w-md" style={{ color: "var(--text-muted)" }}>
-                        {project.checkpoint_task}
-                      </span>
-                    )}
-                  </div>
-                </Button>
+                  </span>
+                  {project.checkpoint_task && (
+                    <span className="truncate max-w-md" style={{ color: "var(--text-muted)" }}>
+                      {project.checkpoint_task}
+                    </span>
+                  )}
+                </div>
               </li>
             );
           })}
         </ul>
       )}
+
+      <EnrollmentDialog
+        preview={preview}
+        busy={previewBusy}
+        applying={applying}
+        errorMessage={dialogError}
+        locale={locale}
+        onChangeShareWith={(shareWith) => {
+          if (preview) void loadPreview(preview.project_path, shareWith);
+        }}
+        onRefreshPreview={() => {
+          if (preview) void loadPreview(preview.project_path, preview.share_with);
+        }}
+        onConfirm={() => void handleConfirmEnrollment()}
+        onCancel={handleCancelDialog}
+      />
     </div>
   );
 }

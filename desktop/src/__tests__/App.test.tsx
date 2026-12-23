@@ -332,4 +332,134 @@ describe("OwlogBrain Phase 11.4 Desktop UI", () => {
     render(<App />);
     await waitFor(() => expect(screen.getByText("Welcome to OwlogBrain")).toBeInTheDocument());
   });
+
+  it("completes two-phase project enrollment with accessible dialog, cancel cleanup, and open folder", async () => {
+    const enrolledProject = {
+      project_id: "path-5555666677778888",
+      name: "My Café Project",
+      primary_path: "/tmp/My Café Project",
+      paths: ["/tmp/My Café Project"],
+      origin: "https://github.com/example/cafe",
+      created: "2026-12-24T00:00:00Z",
+      exists: true,
+      confirmed_memories: 0,
+      observed_memories: 0,
+      checkpoint_status: "absent",
+      checkpoint_phase: "",
+      checkpoint_task: "",
+      checkpoint_updated: "",
+      agents_md: "not rendered",
+      claude_md: "not rendered",
+      gemini_md: "not rendered",
+      integration: "not-applied",
+    };
+
+    const mockPreview = {
+      project_path: "/tmp/My Café Project",
+      folder_name: "My Café Project",
+      project_id: "path-5555666677778888",
+      home: "/tmp/owlog-home",
+      home_source: "default",
+      home_exists: true,
+      custom_home: null,
+      is_git_repo: true,
+      origin: "https://github.com/example/cafe",
+      status: "new",
+      recommended_action: "initialize",
+      can_apply: true,
+      blocking_reason: "",
+      requires_share_confirmation: false,
+      existing_project_id: null,
+      share_with: null,
+      duplicates: [],
+      planned_creates: [
+        ".owlog/project.json",
+        "Project metadata (projects/path-5555666677778888/project.json)",
+      ],
+      will_modify_agents: false,
+      will_install_skills: false,
+      will_configure_mcp: false,
+      will_enable_hooks: false,
+      preview_digest: "a".repeat(64),
+      approval_token: "b".repeat(64),
+      approval_expires_in_secs: 120,
+      writes: false,
+    };
+
+    let enrolled = false;
+    invokeMock.mockImplementation((cmd: string) => {
+      switch (cmd) {
+        case "get_launch_preview_options":
+          return Promise.resolve({ view: null, theme: null, lang: null });
+        case "get_desktop_snapshot":
+          return Promise.resolve(MOCK_SNAPSHOT);
+        case "list_projects":
+          return Promise.resolve({
+            ...MOCK_PROJECTS,
+            projects: enrolled ? [enrolledProject, ...MOCK_PROJECTS.projects] : MOCK_PROJECTS.projects,
+          });
+        case "pick_project_folder":
+          return Promise.resolve("/tmp/My Café Project");
+        case "preview_project_enrollment":
+          return Promise.resolve(mockPreview);
+        case "cancel_enrollment_preview":
+          return Promise.resolve(true);
+        case "confirm_project_enrollment":
+          enrolled = true;
+          return Promise.resolve({
+            status: "enrolled",
+            project_id: enrolledProject.project_id,
+            project_path: enrolledProject.primary_path,
+            folder_name: enrolledProject.name,
+            home: "/tmp/owlog-home",
+            home_source: "default",
+            shared: false,
+            created_files: mockPreview.planned_creates,
+            writes: true,
+          });
+        case "open_registered_project_folder":
+          return Promise.resolve(null);
+        default:
+          return Promise.resolve({});
+      }
+    });
+
+    const { container } = render(<App />);
+    await waitFor(() => expect(screen.getByText("demo-workspace")).toBeInTheDocument());
+
+    // Open folder button works for existing registered project
+    fireEvent.click(screen.getByRole("button", { name: "Open folder" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("open_registered_project_folder", {
+        projectPath: "/tmp/demo-workspace",
+      })
+    );
+
+    // Trigger Add Project -> opens preview modal -> cancel invalidates token
+    fireEvent.click(screen.getByRole("button", { name: "Add Project" }));
+    await waitFor(() => expect(screen.getByText("Review Project Setup")).toBeInTheDocument());
+    expect(screen.getByText("My Café Project")).toBeInTheDocument();
+    await assertNoAxeViolations(container);
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("cancel_enrollment_preview", {
+        approvalToken: "b".repeat(64),
+      })
+    );
+
+    // Trigger Add Project again -> confirm enrolls and selects project
+    fireEvent.click(screen.getByRole("button", { name: "Add Project" }));
+    await waitFor(() => expect(screen.getByText("Review Project Setup")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Confirm & Add Project" }));
+
+    await waitFor(() => expect(screen.getByText(/My Café Project: Project connected/)).toBeInTheDocument());
+    expect(invokeMock).toHaveBeenCalledWith("confirm_project_enrollment", {
+      approvalToken: "b".repeat(64),
+      projectPath: "/tmp/My Café Project",
+      projectId: "path-5555666677778888",
+      shareWith: null,
+      previewDigest: "a".repeat(64),
+    });
+  });
 });

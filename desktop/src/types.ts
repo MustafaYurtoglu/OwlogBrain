@@ -189,6 +189,54 @@ export interface LaunchPreviewOptions {
   lang: Locale | null;
 }
 
+export interface DuplicateProjectCandidate {
+  project_id: string;
+  name: string;
+  paths: string[];
+  origin: string | null;
+}
+
+export interface ProjectEnrollmentPreview {
+  project_path: string;
+  folder_name: string;
+  project_id: string;
+  home: string;
+  home_source: string;
+  home_exists: boolean;
+  custom_home: string | null;
+  is_git_repo: boolean;
+  origin: string | null;
+  status: string;
+  recommended_action: string;
+  can_apply: boolean;
+  blocking_reason: string;
+  requires_share_confirmation: boolean;
+  existing_project_id: string | null;
+  share_with: string | null;
+  duplicates: DuplicateProjectCandidate[];
+  planned_creates: string[];
+  will_modify_agents: boolean;
+  will_install_skills: boolean;
+  will_configure_mcp: boolean;
+  will_enable_hooks: boolean;
+  preview_digest: string;
+  approval_token: string | null;
+  approval_expires_in_secs: number | null;
+  writes: boolean;
+}
+
+export interface ProjectEnrollmentResult {
+  status: string;
+  project_id: string;
+  project_path: string;
+  folder_name: string;
+  home: string;
+  home_source: string;
+  shared: boolean;
+  created_files: string[];
+  writes: boolean;
+}
+
 export interface WorkerError {
   code: string;
   message: string;

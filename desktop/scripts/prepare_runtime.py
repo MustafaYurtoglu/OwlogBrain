@@ -46,7 +46,7 @@ ARTIFACTS: dict[str, dict[str, object]] = {
     },
 }
 
-BOOTSTRAPPER_SOURCE = """\"\"\"Isolated read-only bootstrapper for the bundled OwlogBrain RPC worker.\"\"\"
+BOOTSTRAPPER_SOURCE = """\"\"\"Isolated bootstrapper for the bundled OwlogBrain RPC worker.\"\"\"
 
 from pathlib import Path
 import sys
@@ -59,7 +59,7 @@ if _BUNDLE_ROOT not in sys.path:
 from owlog.rpc import main
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))
 """
 
 

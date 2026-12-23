@@ -11,12 +11,14 @@ Phase 11.2 desktop integration layer wrapping the existing Owlog Python core:
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
 import re
 import sqlite3
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
@@ -31,23 +33,48 @@ if sys.version_info < MIN_PYTHON:
 
 from owlog import __version__, checkpoint, resume, stub as instruction, unified
 from owlog.agents import format_status as format_agents_status
-from owlog.audit import confirmed_ids
+from owlog.audit import append as audit_append, confirmed_ids
 from owlog.errors import Exit, OwlogError
-from owlog.identity import list_registrations, load_bound_project, resolve_home_for_project
-from owlog.index import assert_fts5
-from owlog.paths import global_memory, project_memory
-from owlog.platform_compat import is_link_or_reparse
+from owlog.identity import (
+    find_duplicates,
+    git_origin,
+    init_project,
+    list_registrations,
+    load_bound_project,
+    load_registration,
+    path_project_id,
+    pointer_home_notice,
+    read_pointer_details,
+    resolve_home_for_project,
+)
+from owlog.index import assert_fts5, rebuild as rebuild_index
+from owlog.lock import exclusive
+from owlog.paths import (
+    global_memory,
+    pointer_dir,
+    pointer_file,
+    project_db,
+    project_memory,
+    registration_file,
+)
+from owlog.platform_compat import (
+    canonical_project_path,
+    is_link_or_reparse,
+    same_canonical_path,
+    validate_absolute_root_path,
+)
 from owlog.search import recall as run_recall
 from owlog.security import (
     MAX_QUERY_CHARS,
     SECRET_MESSAGE,
     looks_like_credential,
     refuse_overlapping_home,
+    require_project_id,
     resolve_directory,
     resolve_home,
 )
 from owlog.status import render as render_status
-from owlog.store import read_memory
+from owlog.store import ensure_home, read_memory
 
 PROTOCOL_VERSION = "1.0"
 SUPPORTED_PROTOCOLS: tuple[str, ...] = ("1.0",)
@@ -80,6 +107,7 @@ ERR_SECRET = -32013
 ERR_PATH = -32014
 ERR_UNREGISTERED = -32015
 ERR_INDEX = -32016
+ERR_STALE_PREVIEW = -32017
 
 _EXIT_CODE_MAP: dict[int, tuple[int, str]] = {
     Exit.USAGE: (ERR_USAGE, "usage"),
@@ -109,6 +137,7 @@ _ALLOWED_METHODS: tuple[str, ...] = (
     "system.shutdown",
     "projects.list",
     "project.status",
+    "project.enroll.preview",
     "agents.status",
     "memory.list",
     "memory.recall",
@@ -117,6 +146,12 @@ _ALLOWED_METHODS: tuple[str, ...] = (
     "checkpoint.resume",
     "discover.offline",
 )
+
+_WRITE_METHODS: tuple[str, ...] = (
+    "project.enroll.apply",
+)
+
+_SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 
 _RPC_TOP_KEYS = frozenset({"jsonrpc", "id", "method", "params"})
 
@@ -435,9 +470,15 @@ def _parse_key_value_lines(text: str) -> tuple[dict[str, Any], list[dict[str, st
 
 
 class RpcServer:
-    """Stateful read-only JSON-RPC 2.0 dispatcher for one stdio session."""
+    """Stateful JSON-RPC 2.0 dispatcher for one stdio session.
 
-    def __init__(self) -> None:
+    Defaults to strictly read-only mode (``allow_writes=False``). When launched
+    by the desktop Rust supervisor with ``allow_writes=True``, only explicitly
+    allowlisted two-phase write methods with preview-digest revalidation are enabled.
+    """
+
+    def __init__(self, *, allow_writes: bool = False) -> None:
+        self.allow_writes = bool(allow_writes)
         self.initialized = False
         self.negotiated_protocol = PROTOCOL_VERSION
         self.client_info: dict[str, str] | None = None
@@ -450,6 +491,7 @@ class RpcServer:
             "system.shutdown": self._system_shutdown,
             "projects.list": self._projects_list,
             "project.status": self._project_status,
+            "project.enroll.preview": self._project_enroll_preview,
             "agents.status": self._agents_status,
             "memory.list": self._memory_list,
             "memory.recall": self._memory_recall,
@@ -458,6 +500,16 @@ class RpcServer:
             "checkpoint.resume": self._checkpoint_resume,
             "discover.offline": self._discover_offline,
         }
+        if self.allow_writes:
+            self._handlers["project.enroll.apply"] = self._project_enroll_apply
+
+    def _active_methods(self) -> list[str]:
+        if self.allow_writes:
+            return [*_ALLOWED_METHODS, *_WRITE_METHODS]
+        return list(_ALLOWED_METHODS)
+
+    def _mode_label(self) -> str:
+        return "approved-writes" if self.allow_writes else "read-only"
 
     def handle_message(self, raw_bytes: bytes) -> dict[str, Any] | None:
         """Parse and dispatch one JSON-RPC request frame.
@@ -569,8 +621,8 @@ class RpcServer:
             "protocol_version": self.negotiated_protocol,
             "supported_protocols": list(SUPPORTED_PROTOCOLS),
             "engine_version": __version__,
-            "mode": "read-only",
-            "methods": list(_ALLOWED_METHODS),
+            "mode": self._mode_label(),
+            "methods": self._active_methods(),
         }
 
     def _system_version(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -582,7 +634,7 @@ class RpcServer:
             "python_version": "{0}.{1}.{2}".format(*sys.version_info[:3]),
             "sqlite_version": sqlite3.sqlite_version,
             "platform": sys.platform,
-            "mode": "read-only",
+            "mode": self._mode_label(),
         }
 
     def _system_capabilities(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -593,10 +645,10 @@ class RpcServer:
             "transport": "stdio-content-length-jsonrpc-2.0",
             "max_request_bytes": MAX_REQUEST_BYTES,
             "max_response_bytes": MAX_RESPONSE_BYTES,
-            "methods": list(_ALLOWED_METHODS),
-            "mode": "read-only",
+            "methods": self._active_methods(),
+            "mode": self._mode_label(),
             "offline_only": True,
-            "writes": False,
+            "writes": self.allow_writes,
             "online_discovery": False,
             "skill_install": False,
             "agent_config_writes": False,
@@ -746,6 +798,339 @@ class RpcServer:
             "stats": stats,
             "text": text,
             "writes": False,
+        }
+
+    def _inspect_enrollment_state(
+        self,
+        raw_project: str,
+        home_param: str | None,
+        share_with: str | None,
+    ) -> tuple[Path, Path, str, dict[str, Any]]:
+        """Read-only inspection for two-phase project enrollment. Never writes to disk."""
+        err_msg = validate_absolute_root_path(raw_project)
+        if err_msg is not None:
+            raise OwlogError(Exit.PATH, err_msg)
+        project = _resolve_project_dir(raw_project)
+        assert project is not None
+        if project == Path(project.anchor):
+            raise OwlogError(Exit.PATH, "Refusing to enroll the filesystem root directory.")
+        if not os.access(project, os.R_OK):
+            raise OwlogError(Exit.PATH, "Selected folder is not readable.")
+
+        home, home_source = _resolve_read_home(home_param, project)
+        if share_with is not None:
+            require_project_id(share_with)
+
+        pdir = pointer_dir(project)
+        pfile = pointer_file(project)
+        if is_link_or_reparse(pdir) or is_link_or_reparse(pfile):
+            raise OwlogError(Exit.PATH, "Refusing a symlinked .owlog binding inside the selected folder.")
+        if pdir.exists() and not pdir.is_dir():
+            raise OwlogError(Exit.PATH, "Cannot enroll: '.owlog' exists and is not a directory.")
+
+        pointer_details = read_pointer_details(project)
+        pointer_sha = (
+            hashlib.sha256(pfile.read_bytes()).hexdigest()
+            if pfile.is_file()
+            else "absent"
+        )
+        pointer_notice = pointer_home_notice(home, project)
+
+        canonical = canonical_project_path(project)
+        computed_id = path_project_id(project)
+        origin = git_origin(project)
+        is_git_repo = (project / ".git").exists() or origin is not None
+        home_exists = home.exists()
+
+        existing_reg = None
+        if home_exists:
+            existing_reg = load_bound_project(home, project)
+
+        # Also inspect if computed_id or pointer_id already has a registration in home.
+        pointer_id = pointer_details[0] if pointer_details is not None else None
+        pointer_custom_home = pointer_details[1] if pointer_details is not None else None
+
+        target_id = share_with or pointer_id or computed_id
+        target_reg_path = registration_file(home, target_id)
+        target_reg_sha = (
+            hashlib.sha256(target_reg_path.read_bytes()).hexdigest()
+            if target_reg_path.is_file() and not is_link_or_reparse(target_reg_path)
+            else "absent"
+        )
+
+        duplicates_list: list[dict[str, Any]] = []
+        if home_exists and origin is not None:
+            for dup in find_duplicates(home, origin, existing_reg.project_id if existing_reg else target_id):
+                first_path = dup.paths[0] if dup.paths else ""
+                duplicates_list.append(
+                    {
+                        "project_id": dup.project_id,
+                        "name": Path(first_path).name if first_path else dup.project_id,
+                        "paths": list(dup.paths),
+                        "origin": dup.origin,
+                    }
+                )
+        duplicates_list.sort(key=lambda item: item["project_id"])
+
+        share_target_reg = None
+        if share_with is not None:
+            if not home_exists or not registration_file(home, share_with).is_file():
+                raise OwlogError(Exit.PATH, f"No existing project found with id '{share_with}'.")
+            share_target_reg = load_registration(home, share_with)
+
+        # Classify exact enrollment state safely without ever silently overwriting bindings.
+        status = "new"
+        recommended_action = "initialize"
+        can_apply = True
+        blocking_reason = ""
+        requires_share_confirmation = False
+        existing_project_id: str | None = None
+        planned_creates: list[str] = []
+
+        if pointer_details is not None and pointer_custom_home is not None and home_source == "project-pointer":
+            # Existing custom memory home is verified and bound!
+            status = "custom_home_bound"
+            recommended_action = "reconnect"
+            existing_project_id = pointer_id
+        elif pointer_details is not None and pointer_custom_home is not None and home_param is None and home_source != "project-pointer":
+            # Pointer references a custom memory home that is missing or unverified.
+            status = "custom_home_unavailable"
+            recommended_action = "blocked"
+            can_apply = False
+            existing_project_id = pointer_id
+            blocking_reason = (
+                pointer_notice
+                or "This folder is already linked to a custom memory folder that is currently unavailable."
+            )
+        elif existing_reg is not None:
+            status = "already_enrolled"
+            recommended_action = "reconnect"
+            existing_project_id = existing_reg.project_id
+        elif pointer_id is not None:
+            # Folder has an existing .owlog/project.json but this path isn't bound in `home`.
+            existing_project_id = pointer_id
+            if home_exists and registration_file(home, pointer_id).is_file():
+                if share_with == pointer_id:
+                    status = "pointer_unregistered"
+                    recommended_action = "share"
+                    planned_creates = [
+                        f"Add folder path alias to existing project {pointer_id}",
+                        ".owlog/project.json (verified)",
+                    ]
+                else:
+                    status = "pointer_unregistered"
+                    recommended_action = "confirm_alias"
+                    can_apply = False
+                    requires_share_confirmation = True
+                    blocking_reason = (
+                        "This folder already points to an existing OwlogBrain project. "
+                        "Confirm sharing to attach this folder path without overwriting memory."
+                    )
+            else:
+                status = "pointer_orphaned"
+                recommended_action = "blocked"
+                can_apply = False
+                blocking_reason = (
+                    "This folder already has an OwlogBrain binding that does not exist in the active memory folder. "
+                    "Existing bindings are never overwritten automatically."
+                )
+        elif share_with is not None and share_target_reg is not None:
+            status = "share_requested"
+            recommended_action = "share"
+            existing_project_id = share_with
+            if not pfile.exists():
+                planned_creates.append(".owlog/project.json")
+            planned_creates.append(f"Attach folder alias to existing project {share_with}")
+        else:
+            # Check for path-id collision in active home (same computed_id, different path).
+            if home_exists and registration_file(home, computed_id).is_file():
+                existing_by_id = load_registration(home, computed_id)
+                if any(same_canonical_path(p, canonical) for p in existing_by_id.paths):
+                    status = "already_enrolled"
+                    recommended_action = "reconnect"
+                    existing_project_id = existing_by_id.project_id
+                else:
+                    status = "id_collision"
+                    recommended_action = "blocked"
+                    can_apply = False
+                    existing_project_id = existing_by_id.project_id
+                    blocking_reason = "Another folder already uses this project identity. Refusing to overwrite."
+            else:
+                if duplicates_list:
+                    status = "duplicate_origin"
+                    recommended_action = "initialize_separate"
+                else:
+                    status = "new"
+                    recommended_action = "initialize"
+                if not home_exists:
+                    planned_creates.append("Local OwlogBrain memory folder (owlog.json)")
+                if not pfile.exists():
+                    planned_creates.append(".owlog/project.json")
+                planned_creates.append(f"Project metadata (projects/{computed_id}/project.json)")
+                planned_creates.append(f"Search index cache (projects/{computed_id}/index.sqlite)")
+
+        # Check folder writability before allowing creation of .owlog/project.json.
+        if can_apply and recommended_action != "reconnect" and not pfile.exists():
+            check_target = pdir if pdir.exists() else project
+            if not os.access(check_target, os.W_OK):
+                can_apply = False
+                recommended_action = "blocked"
+                blocking_reason = "OwlogBrain does not have permission to create .owlog inside this folder."
+
+        effective_project_id = existing_project_id or target_id
+        digest_input = {
+            "canonical_path": canonical,
+            "home": str(home),
+            "home_exists": home_exists,
+            "home_source": home_source,
+            "share_with": share_with or "",
+            "status": status,
+            "recommended_action": recommended_action,
+            "project_id": effective_project_id,
+            "is_git_repo": is_git_repo,
+            "origin": origin or "",
+            "pdir_exists": pdir.exists(),
+            "pointer_sha": pointer_sha,
+            "target_reg_sha": target_reg_sha,
+            "duplicates": [(d["project_id"], d["paths"]) for d in duplicates_list],
+        }
+        preview_digest = hashlib.sha256(
+            json.dumps(digest_input, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+        payload: dict[str, Any] = {
+            "project_path": canonical,
+            "folder_name": project.name or canonical,
+            "project_id": effective_project_id,
+            "home": str(home),
+            "home_source": home_source,
+            "home_exists": home_exists,
+            "custom_home": pointer_custom_home if status == "custom_home_bound" else None,
+            "is_git_repo": is_git_repo,
+            "origin": origin,
+            "status": status,
+            "recommended_action": recommended_action,
+            "can_apply": can_apply,
+            "blocking_reason": blocking_reason,
+            "requires_share_confirmation": requires_share_confirmation,
+            "existing_project_id": existing_project_id,
+            "share_with": share_with,
+            "duplicates": duplicates_list,
+            "planned_creates": planned_creates,
+            "will_modify_agents": False,
+            "will_install_skills": False,
+            "will_configure_mcp": False,
+            "will_enable_hooks": False,
+            "preview_digest": preview_digest,
+            "writes": False,
+        }
+        return project, home, home_source, payload
+
+    def _project_enroll_preview(self, params: dict[str, Any]) -> dict[str, Any]:
+        _check_allowed_params(params, frozenset({"project_path", "home", "share_with"}))
+        raw_project = _req_str(params, "project_path")
+        home_param = _opt_str(params, "home")
+        share_with = _opt_str(params, "share_with", max_len=64)
+        _project, _home, _source, payload = self._inspect_enrollment_state(
+            raw_project,
+            home_param,
+            share_with,
+        )
+        return payload
+
+    def _project_enroll_apply(self, params: dict[str, Any]) -> dict[str, Any]:
+        if not self.allow_writes:
+            raise _RpcError(ERR_METHOD_NOT_FOUND, "Write methods are disabled in read-only mode.")
+        _check_allowed_params(
+            params,
+            frozenset({"project_path", "home", "share_with", "expected_preview_digest"}),
+        )
+        raw_project = _req_str(params, "project_path")
+        home_param = _opt_str(params, "home")
+        share_with = _opt_str(params, "share_with", max_len=64)
+        expected_digest = _req_str(params, "expected_preview_digest", max_len=64)
+        if not _SHA256_HEX.fullmatch(expected_digest):
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'expected_preview_digest' must be a 64-char hex digest.")
+
+        project, home, home_source, preview = self._inspect_enrollment_state(
+            raw_project,
+            home_param,
+            share_with,
+        )
+        if preview["preview_digest"] != expected_digest:
+            raise _RpcError(
+                ERR_STALE_PREVIEW,
+                "The selected folder or memory state changed since preview. Please review the updated preview.",
+                {"category": "stale_preview"},
+            )
+        if not preview["can_apply"]:
+            raise OwlogError(
+                Exit.PATH,
+                preview["blocking_reason"] or "This folder cannot be enrolled in its current state.",
+            )
+
+        if preview["recommended_action"] == "reconnect":
+            return {
+                "status": "reconnected",
+                "project_id": preview["project_id"],
+                "project_path": preview["project_path"],
+                "folder_name": preview["folder_name"],
+                "home": str(home),
+                "home_source": home_source,
+                "shared": False,
+                "created_files": [],
+                "writes": False,
+            }
+
+        ensure_home(home)
+        with exclusive(home):
+            # Re-verify pointer/registration/origin/duplicate state under the exclusive lock before writing.
+            _, _, _, locked_preview = self._inspect_enrollment_state(raw_project, home_param, share_with)
+            if (
+                locked_preview["status"] != preview["status"]
+                or locked_preview["project_id"] != preview["project_id"]
+                or locked_preview["origin"] != preview["origin"]
+                or locked_preview["duplicates"] != preview["duplicates"]
+                or locked_preview["is_git_repo"] != preview["is_git_repo"]
+                or locked_preview["can_apply"] != preview["can_apply"]
+            ):
+                raise _RpcError(
+                    ERR_STALE_PREVIEW,
+                    "The selected folder or memory state changed before enrollment could complete.",
+                    {"category": "stale_preview"},
+                )
+            if preview["home_exists"] and locked_preview["preview_digest"] != expected_digest:
+                raise _RpcError(
+                    ERR_STALE_PREVIEW,
+                    "The selected folder or memory state changed since preview. Please review the updated preview.",
+                    {"category": "stale_preview"},
+                )
+
+            stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            result = init_project(home, project, share_with=share_with, stamp=stamp)
+            db = project_db(home, result.project_id)
+            if not db.exists():
+                rebuild_index(db, [], [], home=home)
+            audit_append(
+                home,
+                command="desktop-project-enroll",
+                project_id=result.project_id,
+                record_id=None,
+                title=project.name[:120] if project.name else None,
+                paths=[".owlog/project.json"],
+                exit_code=Exit.OK,
+                actor="user",
+            )
+        return {
+            "status": "shared" if result.shared else "enrolled",
+            "project_id": result.project_id,
+            "project_path": preview["project_path"],
+            "folder_name": preview["folder_name"],
+            "home": str(home),
+            "home_source": home_source,
+            "shared": result.shared,
+            "created_files": list(preview["planned_creates"]),
+            "writes": True,
         }
 
     def _agents_status(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -1047,9 +1432,14 @@ class RpcServer:
         }
 
 
-def serve_streams(input_stream: BinaryIO, output_stream: BinaryIO) -> int:
+def serve_streams(
+    input_stream: BinaryIO,
+    output_stream: BinaryIO,
+    *,
+    allow_writes: bool = False,
+) -> int:
     """Serve framed JSON-RPC 2.0 requests sequentially over binary streams."""
-    server = RpcServer()
+    server = RpcServer(allow_writes=allow_writes)
     while not server.shutdown_requested:
         try:
             raw_body = read_frame(input_stream)
@@ -1081,8 +1471,11 @@ def serve_streams(input_stream: BinaryIO, output_stream: BinaryIO) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    if args:
-        sys.stderr.write("owlog.rpc accepts no command-line arguments.\n")
+    allow_writes = False
+    if args == ["--allow-approved-writes"]:
+        allow_writes = True
+    elif args:
+        sys.stderr.write("owlog.rpc accepts no command-line arguments except --allow-approved-writes.\n")
         return Exit.USAGE
 
     # Own fd 1 exclusively for binary JSON-RPC framing; redirect sys.stdout to stderr.
@@ -1095,7 +1488,7 @@ def main(argv: list[str] | None = None) -> int:
         msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
         msvcrt.setmode(proto_fd, os.O_BINARY)
     with os.fdopen(proto_fd, "wb", buffering=0) as proto_out:
-        return serve_streams(sys.stdin.buffer, proto_out)
+        return serve_streams(sys.stdin.buffer, proto_out, allow_writes=allow_writes)
 
 
 if __name__ == "__main__":
