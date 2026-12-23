@@ -202,6 +202,10 @@ pub struct MemoryRecordItem {
     pub trust: String,
     pub tags: Vec<String>,
     pub files: Vec<String>,
+    #[serde(default)]
+    pub supersedes: Vec<String>,
+    #[serde(default)]
+    pub valid_to: Option<String>,
     pub body: String,
     pub untrusted: bool,
 }
@@ -224,6 +228,8 @@ struct RawMemoryList {
     home_source: String,
     project_id: Option<String>,
     records: Vec<MemoryRecordItem>,
+    #[serde(default)]
+    superseded_records: Vec<MemoryRecordItem>,
     counts: MemoryCounts,
     writes: bool,
 }
@@ -232,6 +238,7 @@ struct RawMemoryList {
 pub struct MemoryListResult {
     pub project_id: Option<String>,
     pub records: Vec<MemoryRecordItem>,
+    pub superseded_records: Vec<MemoryRecordItem>,
     pub counts: MemoryCounts,
     pub writes: bool,
 }
@@ -429,6 +436,235 @@ pub struct ProjectEnrollmentResult {
     pub writes: bool,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemorySaveInput {
+    pub scope: String,
+    pub project_path: Option<String>,
+    #[serde(rename = "type")]
+    pub record_type: String,
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
+    pub supersedes: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupersedesTarget {
+    pub id: String,
+    pub title: String,
+    #[serde(rename = "type")]
+    pub record_type: String,
+    pub source: String,
+    pub trust: String,
+    pub updated: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMemorySavePreview {
+    scope: String,
+    project_path: Option<String>,
+    project_id: Option<String>,
+    home: String,
+    home_source: String,
+    #[serde(rename = "type")]
+    record_type: String,
+    title: String,
+    body: String,
+    tags: Vec<String>,
+    files: Vec<String>,
+    source: String,
+    trust: String,
+    supersedes: Option<String>,
+    supersedes_target: Option<SupersedesTarget>,
+    trust_transition: String,
+    duplicate_record_id: Option<String>,
+    planned_changes: Vec<String>,
+    preview_digest: String,
+    writes: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MemorySavePreview {
+    pub scope: String,
+    pub project_path: Option<String>,
+    pub project_id: Option<String>,
+    pub home: String,
+    pub home_source: String,
+    #[serde(rename = "type")]
+    pub record_type: String,
+    pub title: String,
+    pub body: String,
+    pub tags: Vec<String>,
+    pub files: Vec<String>,
+    pub source: String,
+    pub trust: String,
+    pub supersedes: Option<String>,
+    pub supersedes_target: Option<SupersedesTarget>,
+    pub trust_transition: String,
+    pub duplicate_record_id: Option<String>,
+    pub planned_changes: Vec<String>,
+    pub preview_digest: String,
+    pub approval_token: String,
+    pub approval_expires_in_secs: u64,
+    pub writes: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemorySaveResult {
+    pub status: String,
+    pub record_id: String,
+    pub dedup: bool,
+    pub scope: String,
+    pub project_id: Option<String>,
+    pub home: String,
+    pub home_source: String,
+    pub source: String,
+    pub trust: String,
+    pub superseded_id: Option<String>,
+    pub writes: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckpointSaveInput {
+    pub project_path: String,
+    #[serde(default)]
+    pub phase: String,
+    pub task: String,
+    #[serde(default)]
+    pub completed: Vec<String>,
+    #[serde(default)]
+    pub incomplete: Vec<String>,
+    #[serde(default)]
+    pub next_action: String,
+    #[serde(default)]
+    pub blockers: Vec<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub test_results: Vec<String>,
+    #[serde(default)]
+    pub test_commands: Vec<String>,
+    #[serde(default)]
+    pub pending: Vec<String>,
+    #[serde(default)]
+    pub approved: Vec<String>,
+    #[serde(default)]
+    pub architecture: Vec<String>,
+    #[serde(default)]
+    pub bugs: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCheckpointSavePreview {
+    project_path: String,
+    project_id: String,
+    home: String,
+    home_source: String,
+    phase: String,
+    current_task: String,
+    completed: Vec<String>,
+    incomplete: Vec<String>,
+    pending_decisions: Vec<String>,
+    approved_decisions: Vec<String>,
+    blockers: Vec<String>,
+    architecture_decisions: Vec<String>,
+    known_bugs: Vec<String>,
+    test_commands: Vec<String>,
+    test_results: Vec<String>,
+    next_action: String,
+    agent_source: String,
+    files: Vec<String>,
+    relevant_files: Value,
+    git: Value,
+    previous_checkpoint_id: Option<String>,
+    tests_executed: bool,
+    mechanical_preserved_note: String,
+    planned_changes: Vec<String>,
+    preview_digest: String,
+    writes: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CheckpointSavePreview {
+    pub project_path: String,
+    pub project_id: String,
+    pub home: String,
+    pub home_source: String,
+    pub phase: String,
+    pub current_task: String,
+    pub completed: Vec<String>,
+    pub incomplete: Vec<String>,
+    pub pending_decisions: Vec<String>,
+    pub approved_decisions: Vec<String>,
+    pub blockers: Vec<String>,
+    pub architecture_decisions: Vec<String>,
+    pub known_bugs: Vec<String>,
+    pub test_commands: Vec<String>,
+    pub test_results: Vec<String>,
+    pub next_action: String,
+    pub agent_source: String,
+    pub files: Vec<String>,
+    pub relevant_files: Value,
+    pub git: Value,
+    pub previous_checkpoint_id: Option<String>,
+    pub tests_executed: bool,
+    pub mechanical_preserved_note: String,
+    pub planned_changes: Vec<String>,
+    pub preview_digest: String,
+    pub approval_token: String,
+    pub approval_expires_in_secs: u64,
+    pub writes: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckpointSaveResult {
+    pub status: String,
+    pub checkpoint_id: String,
+    pub project_id: String,
+    pub project_path: String,
+    pub home: String,
+    pub home_source: String,
+    pub phase: String,
+    pub current_task: String,
+    pub created_at: String,
+    pub tests_executed: bool,
+    pub writes: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckpointDetailResult {
+    pub project_path: String,
+    pub project_id: String,
+    pub is_current: bool,
+    pub checkpoint: Value,
+    pub writes: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCheckpointDetail {
+    #[allow(dead_code)]
+    home: String,
+    #[allow(dead_code)]
+    home_source: String,
+    project_path: String,
+    project_id: String,
+    is_current: bool,
+    checkpoint: Value,
+    writes: bool,
+}
+
 fn validate_project_path(raw: &str) -> Result<String, WorkerError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 4096 || trimmed.contains('\0') {
@@ -613,6 +849,7 @@ pub fn list_memories(
     project_path: Option<String>,
     include_global: bool,
     include_observed: bool,
+    include_superseded: Option<bool>,
 ) -> Result<MemoryListResult, WorkerError> {
     let mut params = serde_json::Map::new();
     if let Some(raw) = project_path {
@@ -620,6 +857,7 @@ pub fn list_memories(
     }
     params.insert("include_global".into(), Value::Bool(include_global));
     params.insert("include_observed".into(), Value::Bool(include_observed));
+    params.insert("include_superseded".into(), Value::Bool(include_superseded.unwrap_or(true)));
     params.insert("limit".into(), Value::Number(100.into()));
 
     let raw: RawMemoryList =
@@ -627,6 +865,7 @@ pub fn list_memories(
     Ok(MemoryListResult {
         project_id: raw.project_id,
         records: raw.records,
+        superseded_records: raw.superseded_records,
         counts: raw.counts,
         writes: raw.writes,
     })
@@ -682,16 +921,39 @@ pub fn get_checkpoints(
     supervisor: State<'_, WorkerSupervisor>,
     project_path: String,
     include_observed: bool,
+    recipient: Option<String>,
 ) -> Result<CheckpointsBundleResult, WorkerError> {
     let valid_path = validate_project_path(&project_path)?;
+    let valid_recipient = match recipient {
+        Some(raw) if !raw.trim().is_empty() => {
+            let clean = raw.trim();
+            if !matches!(clean, "codex" | "codex-desktop" | "claude" | "grok" | "gemini" | "antigravity") {
+                return Err(WorkerError::new(
+                    "INVALID_RECIPIENT",
+                    "Unsupported target agent for handoff.",
+                    "Choose a supported coding agent or All hosts.",
+                    vec![],
+                ));
+            }
+            Some(clean.to_string())
+        }
+        _ => None,
+    };
+
     let list_res: RawCheckpointList = supervisor.call_typed(
         "checkpoint.list",
         json!({ "project_path": valid_path }),
         DEFAULT_TIMEOUT,
     )?;
+    let mut resume_params = serde_json::Map::new();
+    resume_params.insert("project_path".into(), Value::String(valid_path));
+    resume_params.insert("include_observed".into(), Value::Bool(include_observed));
+    if let Some(host) = valid_recipient {
+        resume_params.insert("recipient".into(), Value::String(host));
+    }
     let resume_res: RawCheckpointResume = supervisor.call_typed(
         "checkpoint.resume",
-        json!({ "project_path": valid_path, "include_observed": include_observed }),
+        Value::Object(resume_params),
         DEFAULT_TIMEOUT,
     )?;
     Ok(CheckpointsBundleResult {
@@ -1006,4 +1268,396 @@ pub fn open_registered_project_folder(
             vec![],
         )),
     }
+}
+
+fn memory_save_rpc_params(input: &MemorySaveInput) -> Result<serde_json::Map<String, Value>, WorkerError> {
+    let scope = input.scope.trim();
+    if !matches!(scope, "project" | "global") {
+        return Err(WorkerError::new(
+            "INVALID_SCOPE",
+            "Choose either Project or Global scope.",
+            "Select where this note should be stored.",
+            vec![],
+        ));
+    }
+    let record_type = input.record_type.trim();
+    if !matches!(record_type, "preference" | "decision" | "fact" | "checkpoint" | "question") {
+        return Err(WorkerError::new(
+            "INVALID_TYPE",
+            "Unsupported note category.",
+            "Choose Decision, Fact, Preference, Question, or Checkpoint.",
+            vec![],
+        ));
+    }
+    let mut params = serde_json::Map::new();
+    params.insert("scope".into(), Value::String(scope.to_string()));
+    if scope == "project" {
+        let raw_path = input.project_path.as_deref().ok_or_else(|| {
+            WorkerError::new(
+                "MISSING_PROJECT",
+                "Select a project before saving a project note.",
+                "Choose a project or switch scope to Global.",
+                vec![],
+            )
+        })?;
+        params.insert("project_path".into(), Value::String(validate_project_path(raw_path)?));
+    }
+    params.insert("type".into(), Value::String(record_type.to_string()));
+    params.insert("title".into(), Value::String(input.title.trim().to_string()));
+    params.insert("body".into(), Value::String(input.body.clone()));
+    params.insert(
+        "tags".into(),
+        Value::Array(
+            input
+                .tags
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| Value::String(s.to_string()))
+                .collect(),
+        ),
+    );
+    params.insert(
+        "files".into(),
+        Value::Array(
+            input
+                .files
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| Value::String(s.to_string()))
+                .collect(),
+        ),
+    );
+    if let Some(ref sup) = input.supersedes {
+        let trimmed = sup.trim();
+        if !trimmed.is_empty() {
+            params.insert("supersedes".into(), Value::String(trimmed.to_string()));
+        }
+    }
+    Ok(params)
+}
+
+#[tauri::command]
+pub fn cancel_approval(
+    approvals: State<'_, ApprovalManager>,
+    approval_token: String,
+) -> bool {
+    approvals.cancel(&approval_token)
+}
+
+#[tauri::command]
+pub fn preview_memory_save(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    input: MemorySaveInput,
+) -> Result<MemorySavePreview, WorkerError> {
+    let params = memory_save_rpc_params(&input)?;
+    let raw: RawMemorySavePreview = supervisor.call_typed(
+        "memory.save.preview",
+        Value::Object(params),
+        DEFAULT_TIMEOUT,
+    )?;
+
+    let canonical_target = raw.project_path.as_deref().unwrap_or("global");
+    let project_key = raw.project_id.as_deref().unwrap_or("global");
+    let params_digest = ApprovalManager::params_digest(
+        "memory.save.v1",
+        &json!({
+            "scope": raw.scope,
+            "type": raw.record_type,
+            "title": raw.title,
+            "body": raw.body,
+            "tags": raw.tags,
+            "files": raw.files,
+            "supersedes": raw.supersedes,
+        }),
+    );
+    let (token, ttl) = approvals.issue(
+        "memory.save.apply",
+        canonical_target,
+        project_key,
+        &params_digest,
+        &raw.preview_digest,
+    )?;
+
+    Ok(MemorySavePreview {
+        scope: raw.scope,
+        project_path: raw.project_path,
+        project_id: raw.project_id,
+        home: raw.home,
+        home_source: raw.home_source,
+        record_type: raw.record_type,
+        title: raw.title,
+        body: raw.body,
+        tags: raw.tags,
+        files: raw.files,
+        source: raw.source,
+        trust: raw.trust,
+        supersedes: raw.supersedes,
+        supersedes_target: raw.supersedes_target,
+        trust_transition: raw.trust_transition,
+        duplicate_record_id: raw.duplicate_record_id,
+        planned_changes: raw.planned_changes,
+        preview_digest: raw.preview_digest,
+        approval_token: token,
+        approval_expires_in_secs: ttl,
+        writes: raw.writes,
+    })
+}
+
+#[tauri::command]
+pub fn confirm_memory_save(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    approval_token: String,
+    input: MemorySaveInput,
+    project_id: Option<String>,
+    preview_digest: String,
+) -> Result<MemorySaveResult, WorkerError> {
+    let mut params = memory_save_rpc_params(&input)?;
+    let _guard = approvals.mutation_guard()?;
+
+    let canonical_target = params
+        .get("project_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("global");
+    let project_key = project_id.as_deref().unwrap_or("global").trim();
+    let params_digest = ApprovalManager::params_digest(
+        "memory.save.v1",
+        &json!({
+            "scope": params.get("scope"),
+            "type": params.get("type"),
+            "title": params.get("title"),
+            "body": params.get("body"),
+            "tags": params.get("tags"),
+            "files": params.get("files"),
+            "supersedes": params.get("supersedes").cloned().unwrap_or(Value::Null),
+        }),
+    );
+
+    approvals.consume(
+        &approval_token,
+        "memory.save.apply",
+        canonical_target,
+        project_key,
+        &params_digest,
+        preview_digest.trim(),
+    )?;
+
+    params.insert(
+        "expected_preview_digest".into(),
+        Value::String(preview_digest.trim().to_string()),
+    );
+    supervisor.call_typed(
+        "memory.save.apply",
+        Value::Object(params),
+        DEFAULT_TIMEOUT,
+    )
+}
+
+fn checkpoint_save_rpc_params(input: &CheckpointSaveInput) -> Result<serde_json::Map<String, Value>, WorkerError> {
+    let valid_path = validate_project_path(&input.project_path)?;
+    let clean_vec = |items: &[String]| -> Value {
+        Value::Array(
+            items
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| Value::String(s.to_string()))
+                .collect(),
+        )
+    };
+    let mut params = serde_json::Map::new();
+    params.insert("project_path".into(), Value::String(valid_path));
+    params.insert("phase".into(), Value::String(input.phase.trim().to_string()));
+    params.insert("task".into(), Value::String(input.task.trim().to_string()));
+    params.insert("completed".into(), clean_vec(&input.completed));
+    params.insert("incomplete".into(), clean_vec(&input.incomplete));
+    params.insert("next_action".into(), Value::String(input.next_action.trim().to_string()));
+    params.insert("blockers".into(), clean_vec(&input.blockers));
+    params.insert("files".into(), clean_vec(&input.files));
+    params.insert("test_results".into(), clean_vec(&input.test_results));
+    params.insert("test_commands".into(), clean_vec(&input.test_commands));
+    params.insert("pending".into(), clean_vec(&input.pending));
+    params.insert("approved".into(), clean_vec(&input.approved));
+    params.insert("architecture".into(), clean_vec(&input.architecture));
+    params.insert("bugs".into(), clean_vec(&input.bugs));
+    Ok(params)
+}
+
+#[tauri::command]
+pub fn preview_checkpoint_save(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    input: CheckpointSaveInput,
+) -> Result<CheckpointSavePreview, WorkerError> {
+    let params = checkpoint_save_rpc_params(&input)?;
+    let raw: RawCheckpointSavePreview = supervisor.call_typed(
+        "checkpoint.save.preview",
+        Value::Object(params),
+        DEFAULT_TIMEOUT,
+    )?;
+
+    let params_digest = ApprovalManager::params_digest(
+        "checkpoint.save.v1",
+        &json!({
+            "phase": raw.phase,
+            "current_task": raw.current_task,
+            "completed": raw.completed,
+            "incomplete": raw.incomplete,
+            "next_action": raw.next_action,
+            "blockers": raw.blockers,
+            "files": raw.files,
+            "test_results": raw.test_results,
+            "test_commands": raw.test_commands,
+            "pending_decisions": raw.pending_decisions,
+            "approved_decisions": raw.approved_decisions,
+            "architecture_decisions": raw.architecture_decisions,
+            "known_bugs": raw.known_bugs,
+        }),
+    );
+    let (token, ttl) = approvals.issue(
+        "checkpoint.save.apply",
+        &raw.project_path,
+        &raw.project_id,
+        &params_digest,
+        &raw.preview_digest,
+    )?;
+
+    Ok(CheckpointSavePreview {
+        project_path: raw.project_path,
+        project_id: raw.project_id,
+        home: raw.home,
+        home_source: raw.home_source,
+        phase: raw.phase,
+        current_task: raw.current_task,
+        completed: raw.completed,
+        incomplete: raw.incomplete,
+        pending_decisions: raw.pending_decisions,
+        approved_decisions: raw.approved_decisions,
+        blockers: raw.blockers,
+        architecture_decisions: raw.architecture_decisions,
+        known_bugs: raw.known_bugs,
+        test_commands: raw.test_commands,
+        test_results: raw.test_results,
+        next_action: raw.next_action,
+        agent_source: raw.agent_source,
+        files: raw.files,
+        relevant_files: raw.relevant_files,
+        git: raw.git,
+        previous_checkpoint_id: raw.previous_checkpoint_id,
+        tests_executed: raw.tests_executed,
+        mechanical_preserved_note: raw.mechanical_preserved_note,
+        planned_changes: raw.planned_changes,
+        preview_digest: raw.preview_digest,
+        approval_token: token,
+        approval_expires_in_secs: ttl,
+        writes: raw.writes,
+    })
+}
+
+#[tauri::command]
+pub fn confirm_checkpoint_save(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    approval_token: String,
+    input: CheckpointSaveInput,
+    project_id: String,
+    preview_digest: String,
+) -> Result<CheckpointSaveResult, WorkerError> {
+    let mut params = checkpoint_save_rpc_params(&input)?;
+    let _guard = approvals.mutation_guard()?;
+
+    let canonical_target = params
+        .get("project_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let norm_opt = |k: &str| -> String {
+        let s = params.get(k).and_then(|v| v.as_str()).unwrap_or("").trim();
+        if s.is_empty() { "unknown".to_string() } else { s.split_whitespace().collect::<Vec<_>>().join(" ") }
+    };
+    let norm_vec = |k: &str| -> Vec<String> {
+        params
+            .get(k)
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    let params_digest = ApprovalManager::params_digest(
+        "checkpoint.save.v1",
+        &json!({
+            "phase": norm_opt("phase"),
+            "current_task": norm_opt("task"),
+            "completed": norm_vec("completed"),
+            "incomplete": norm_vec("incomplete"),
+            "next_action": norm_opt("next_action"),
+            "blockers": norm_vec("blockers"),
+            "files": params.get("files").cloned().unwrap_or_else(|| json!([])),
+            "test_results": params.get("test_results").cloned().unwrap_or_else(|| json!([])),
+            "test_commands": norm_vec("test_commands"),
+            "pending_decisions": norm_vec("pending"),
+            "approved_decisions": norm_vec("approved"),
+            "architecture_decisions": norm_vec("architecture"),
+            "known_bugs": norm_vec("bugs"),
+        }),
+    );
+
+    approvals.consume(
+        &approval_token,
+        "checkpoint.save.apply",
+        &canonical_target,
+        project_id.trim(),
+        &params_digest,
+        preview_digest.trim(),
+    )?;
+
+    params.insert(
+        "expected_preview_digest".into(),
+        Value::String(preview_digest.trim().to_string()),
+    );
+    supervisor.call_typed(
+        "checkpoint.save.apply",
+        Value::Object(params),
+        DEFAULT_TIMEOUT,
+    )
+}
+
+#[tauri::command]
+pub fn get_checkpoint_detail(
+    supervisor: State<'_, WorkerSupervisor>,
+    project_path: String,
+    checkpoint_id: String,
+) -> Result<CheckpointDetailResult, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let trimmed_id = checkpoint_id.trim();
+    if trimmed_id.is_empty() || trimmed_id.len() > 64 || !trimmed_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err(WorkerError::new(
+            "INVALID_CHECKPOINT_ID",
+            "Checkpoint identifier is invalid.",
+            "Choose a checkpoint from the history list.",
+            vec![],
+        ));
+    }
+    let raw: RawCheckpointDetail = supervisor.call_typed(
+        "checkpoint.get",
+        json!({ "project_path": valid_path, "checkpoint_id": trimmed_id }),
+        DEFAULT_TIMEOUT,
+    )?;
+    Ok(CheckpointDetailResult {
+        project_path: raw.project_path,
+        project_id: raw.project_id,
+        is_current: raw.is_current,
+        checkpoint: raw.checkpoint,
+        writes: raw.writes,
+    })
 }

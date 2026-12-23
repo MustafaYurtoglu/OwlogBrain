@@ -72,6 +72,15 @@ impl ApprovalManager {
         hex_encode(&hasher.finalize())
     }
 
+    /// Compute a canonical SHA-256 digest of arbitrary typed JSON parameters.
+    pub fn params_digest(domain: &str, payload: &serde_json::Value) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(domain.as_bytes());
+        hasher.update(b"|");
+        hasher.update(canonical_json(payload).as_bytes());
+        hex_encode(&hasher.finalize())
+    }
+
     /// Issue a new short-lived single-use approval token bound to exact preview details.
     pub fn issue(
         &self,
@@ -219,6 +228,26 @@ impl ApprovalManager {
         if let Ok(mut map) = self.pending.lock() {
             map.clear();
         }
+    }
+}
+
+fn canonical_json(val: &serde_json::Value) -> String {
+    match val {
+        serde_json::Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let mut parts = Vec::with_capacity(keys.len());
+            for k in keys {
+                let encoded_k = serde_json::to_string(k).unwrap_or_default();
+                parts.push(format!("{encoded_k}:{}", canonical_json(&map[k])));
+            }
+            format!("{{{}}}", parts.join(","))
+        }
+        serde_json::Value::Array(items) => {
+            let parts: Vec<String> = items.iter().map(canonical_json).collect();
+            format!("[{}]", parts.join(","))
+        }
+        other => serde_json::to_string(other).unwrap_or_default(),
     }
 }
 

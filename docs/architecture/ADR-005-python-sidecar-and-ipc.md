@@ -99,11 +99,10 @@ Compiles `owlog/` to C and outputs a standalone native folder without a self-ext
   1. `preview_<action>` runs read-only inspection in Python (e.g., `project.enroll.preview`) and returns structured preview data plus a deterministic `preview_digest`. Rust issues a cryptographically random (`getrandom`) 64-hex single-use `approval_token` (120-second TTL, bounded pending map) bound to the exact action, canonical project path, project ID, SHA-256 normalized parameters digest, and `preview_digest`.
   2. The UI displays a plain-language confirmation dialog showing exact files/folders to be created. Only after explicit user confirmation does `confirm_<action>` run under a Rust `mutation_guard()` lock; Rust atomically consumes and validates the single-use token (rejecting expired, replayed, cancelled, or parameter-tampered requests) and passes `expected_preview_digest` to Python (`owlog.rpc --allow-approved-writes`), which revalidates filesystem state under `OWLOG_HOME/.lock` and rejects stale previews (`-32017`) before writing. Default `owlog.rpc` without `--allow-approved-writes` remains strictly read-only.
   - **Actions gated by explicit approval:**
-    - `agents apply` / `agents remove` / `agents rollback` (edits project `AGENTS.md`/`CLAUDE.md`)
-    - `hooks apply` / `hooks remove` (edits project lifecycle hook files)
-    - `skills quarantine` (network download), `skills approve` + `skills install` (digest-pinned install), `skills remove` / `rollback`
-    - `init --share-with` (sharing memory across two directories)
-    - Any `--online` discovery/repo/MCP lookup (explicit user toggle per search; offline remains the default)
+    - `project.enroll.apply` (Phase 11.5.1 — initializes `.owlog/project.json` or explicitly shares memory with an existing project)
+    - `memory.save.apply` (Phase 11.5.2 — creates a project/global Markdown memory note or supersedes an active note with explicit confirmation for agent observations)
+    - `checkpoint.save.apply` (Phase 11.5.2 — saves a new semantic checkpoint without executing tests or overwriting mechanical hook metadata)
+    - `agents apply` / `agents remove` / `agents rollback`, `hooks apply` / `hooks remove`, `skills quarantine` / `approve` / `install`, and opt-in `--online` discovery (Phase 11.5.3)
 
 ## Decision
 

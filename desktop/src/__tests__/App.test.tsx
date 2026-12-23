@@ -136,7 +136,25 @@ const MOCK_PROJECTS = {
 const MOCK_MEMORIES = {
   project_id: "path-1111222233334444",
   writes: false,
-  counts: { confirmed: 1, observed: 1, global: 0, superseded: 0 },
+  counts: { confirmed: 1, observed: 1, global: 0, superseded: 1 },
+  superseded_records: [
+    {
+      id: "20261222T190000Z-000000",
+      type: "decision",
+      scope: "project",
+      title: "Earlier storage draft",
+      created: "2026-12-22T19:00:00Z",
+      updated: "2026-12-23T20:00:00Z",
+      valid_to: "2026-12-23T20:00:00Z",
+      source: "user",
+      trust: "confirmed",
+      tags: ["storage"],
+      files: [],
+      supersedes: [],
+      body: "Initial draft before FTS5 index note.",
+      untrusted: true,
+    },
+  ],
   records: [
     {
       id: "20261223T200000Z-aaaaaa",
@@ -149,6 +167,8 @@ const MOCK_MEMORIES = {
       trust: "confirmed",
       tags: ["storage"],
       files: ["owlog/store.py"],
+      supersedes: ["20261222T190000Z-000000"],
+      valid_to: null,
       body: "Markdown files are canonical; SQLite FTS5 is rebuildable.",
       untrusted: true,
     },
@@ -163,6 +183,8 @@ const MOCK_MEMORIES = {
       trust: "observed",
       tags: [],
       files: [],
+      supersedes: [],
+      valid_to: null,
       body: "Observed detail kept separate from confirmed records.",
       untrusted: true,
     },
@@ -461,5 +483,145 @@ describe("OwlogBrain Phase 11.4 Desktop UI", () => {
       shareWith: null,
       previewDigest: "a".repeat(64),
     });
+  });
+
+  it("supports two-phase memory creation/supersede and checkpoint save + history inspection", async () => {
+    invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      switch (cmd) {
+        case "get_launch_preview_options":
+          return Promise.resolve({ view: null, theme: null, lang: null });
+        case "get_desktop_snapshot":
+          return Promise.resolve(MOCK_SNAPSHOT);
+        case "list_projects":
+          return Promise.resolve(MOCK_PROJECTS);
+        case "list_memories":
+          return Promise.resolve(MOCK_MEMORIES);
+        case "get_checkpoints":
+          return Promise.resolve(MOCK_CHECKPOINTS);
+        case "get_checkpoint_detail":
+          return Promise.resolve({
+            project_path: "/tmp/demo-workspace",
+            project_id: "path-1111222233334444",
+            is_current: true,
+            writes: false,
+            checkpoint: MOCK_CHECKPOINTS.latest,
+          });
+        case "preview_memory_save": {
+          const input = (args?.input ?? {}) as Record<string, unknown>;
+          return Promise.resolve({
+            scope: input.scope ?? "project",
+            project_path: input.project_path ?? "/tmp/demo-workspace",
+            project_id: "path-1111222233334444",
+            home: "/tmp/owlog-home",
+            home_source: "default",
+            type: input.type ?? "decision",
+            title: input.title ?? "Retry limit",
+            body: input.body ?? "Cap retries at 4.",
+            tags: input.tags ?? [],
+            files: input.files ?? [],
+            source: "user",
+            trust: "confirmed",
+            supersedes: input.supersedes ?? null,
+            supersedes_target: null,
+            trust_transition: "new_confirmed",
+            duplicate_record_id: null,
+            planned_changes: ["Save new confirmed project note"],
+            preview_digest: "c".repeat(64),
+            approval_token: "d".repeat(64),
+            approval_expires_in_secs: 120,
+            writes: false,
+          });
+        }
+        case "confirm_memory_save":
+          return Promise.resolve({
+            status: "created",
+            record_id: "20261224T010000Z-eeeeee",
+            dedup: false,
+            scope: "project",
+            project_id: "path-1111222233334444",
+            home: "/tmp/owlog-home",
+            home_source: "default",
+            source: "user",
+            trust: "confirmed",
+            superseded_id: null,
+            writes: true,
+          });
+        case "preview_checkpoint_save":
+          return Promise.resolve({
+            project_path: "/tmp/demo-workspace",
+            project_id: "path-1111222233334444",
+            home: "/tmp/owlog-home",
+            home_source: "default",
+            phase: "11.5.2",
+            current_task: "Ship memory and checkpoint UI",
+            completed: ["Built dialogs"],
+            incomplete: [],
+            pending_decisions: [],
+            approved_decisions: [],
+            blockers: [],
+            architecture_decisions: [],
+            known_bugs: [],
+            test_commands: [],
+            test_results: [],
+            next_action: "Run macOS app build",
+            agent_source: "unknown",
+            files: [],
+            relevant_files: [],
+            git: { branch: "main", commit: "714019f", status: "clean" },
+            previous_checkpoint_id: "20261223T201000Z-cccccc",
+            tests_executed: false,
+            mechanical_preserved_note: "Git metadata is separate.",
+            planned_changes: ["Save semantic checkpoint"],
+            preview_digest: "e".repeat(64),
+            approval_token: "f".repeat(64),
+            approval_expires_in_secs: 120,
+            writes: false,
+          });
+        case "confirm_checkpoint_save":
+          return Promise.resolve({
+            status: "saved",
+            checkpoint_id: "20261224T010500Z-ffffff",
+            project_id: "path-1111222233334444",
+            project_path: "/tmp/demo-workspace",
+            home: "/tmp/owlog-home",
+            home_source: "default",
+            phase: "11.5.2",
+            current_task: "Ship memory and checkpoint UI",
+            created_at: "2026-12-24T01:05:00Z",
+            tests_executed: false,
+            writes: true,
+          });
+        default:
+          return Promise.resolve({});
+      }
+    });
+
+    const { container } = render(<App />);
+    await waitFor(() => expect(screen.getByText("demo-workspace")).toBeInTheDocument());
+
+    // 1. Memory: view previous versions + create note via two-phase preview/confirm
+    fireEvent.click(screen.getByRole("button", { name: "Memory" }));
+    await waitFor(() => expect(screen.getByText(/Previous versions \(1\)/)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "New Note" }));
+    fireEvent.change(await screen.findByLabelText("Short title"), { target: { value: "Retry limit" } });
+    fireEvent.change(screen.getByLabelText("Details"), { target: { value: "Cap retries at 4." } });
+    fireEvent.click(screen.getByRole("button", { name: "Preview Changes" }));
+    await waitFor(() => expect(screen.getByText("Review Note Before Saving")).toBeInTheDocument());
+    await assertNoAxeViolations(container);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm & Save Note" }));
+    await waitFor(() => expect(screen.getByText("Note saved to local memory.")).toBeInTheDocument());
+
+    // 2. Checkpoints: save checkpoint via two-phase preview/confirm + inspect history
+    fireEvent.click(screen.getByRole("button", { name: "Checkpoints" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save Checkpoint" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Save Checkpoint" }));
+    fireEvent.change(await screen.findByLabelText(/Current task/), {
+      target: { value: "Ship memory and checkpoint UI" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Preview Checkpoint" }));
+    await waitFor(() => expect(screen.getByText("Review Checkpoint Before Saving")).toBeInTheDocument());
+    await assertNoAxeViolations(container);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm & Save Checkpoint" }));
+    await waitFor(() => expect(screen.getByText("Checkpoint saved cleanly.")).toBeInTheDocument());
   });
 });

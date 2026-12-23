@@ -49,7 +49,9 @@ from owlog.identity import (
 )
 from owlog.index import assert_fts5, rebuild as rebuild_index
 from owlog.lock import exclusive
+from owlog.markdown import TYPES as MEMORY_TYPES, content_hash, validate_new
 from owlog.paths import (
+    checkpoint_dir,
     global_memory,
     pointer_dir,
     pointer_file,
@@ -65,16 +67,24 @@ from owlog.platform_compat import (
 )
 from owlog.search import recall as run_recall
 from owlog.security import (
+    MAX_BODY_CHARS,
     MAX_QUERY_CHARS,
+    MAX_TITLE_CHARS,
+    RECORD_ID_RE,
     SECRET_MESSAGE,
     looks_like_credential,
+    open_verified_read,
     refuse_overlapping_home,
+    refuse_symlinks_under_home,
     require_project_id,
+    require_record_id,
     resolve_directory,
     resolve_home,
+    safe_child,
+    verify_memory_path,
 )
 from owlog.status import render as render_status
-from owlog.store import ensure_home, read_memory
+from owlog.store import ensure_home, read_memory, remember as store_remember
 
 PROTOCOL_VERSION = "1.0"
 SUPPORTED_PROTOCOLS: tuple[str, ...] = ("1.0",)
@@ -141,14 +151,19 @@ _ALLOWED_METHODS: tuple[str, ...] = (
     "agents.status",
     "memory.list",
     "memory.recall",
+    "memory.save.preview",
     "checkpoint.list",
     "checkpoint.latest",
+    "checkpoint.get",
     "checkpoint.resume",
+    "checkpoint.save.preview",
     "discover.offline",
 )
 
 _WRITE_METHODS: tuple[str, ...] = (
     "project.enroll.apply",
+    "memory.save.apply",
+    "checkpoint.save.apply",
 )
 
 _SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
@@ -495,13 +510,18 @@ class RpcServer:
             "agents.status": self._agents_status,
             "memory.list": self._memory_list,
             "memory.recall": self._memory_recall,
+            "memory.save.preview": self._memory_save_preview,
             "checkpoint.list": self._checkpoint_list,
             "checkpoint.latest": self._checkpoint_latest,
+            "checkpoint.get": self._checkpoint_get,
             "checkpoint.resume": self._checkpoint_resume,
+            "checkpoint.save.preview": self._checkpoint_save_preview,
             "discover.offline": self._discover_offline,
         }
         if self.allow_writes:
             self._handlers["project.enroll.apply"] = self._project_enroll_apply
+            self._handlers["memory.save.apply"] = self._memory_save_apply
+            self._handlers["checkpoint.save.apply"] = self._checkpoint_save_apply
 
     def _active_methods(self) -> list[str]:
         if self.allow_writes:
@@ -1159,18 +1179,19 @@ class RpcServer:
     def _memory_list(self, params: dict[str, Any]) -> dict[str, Any]:
         _check_allowed_params(
             params,
-            frozenset({"project_path", "home", "include_global", "include_observed", "limit"}),
+            frozenset({"project_path", "home", "include_global", "include_observed", "include_superseded", "limit"}),
         )
         raw_project = _opt_str(params, "project_path")
         include_global = _opt_bool(params, "include_global", default=False)
         include_observed = _opt_bool(params, "include_observed", default=True)
+        include_superseded = _opt_bool(params, "include_superseded", default=False)
         limit = _opt_int(params, "limit", default=50, minimum=1, maximum=200)
         assert limit is not None
 
         project = _resolve_project_dir(raw_project) if raw_project is not None else None
         home, home_source = _resolve_read_home(_opt_str(params, "home"), project)
         if not home.exists():
-            return {
+            result: dict[str, Any] = {
                 "home": str(home),
                 "home_source": home_source,
                 "project_id": None,
@@ -1178,10 +1199,14 @@ class RpcServer:
                 "counts": {"confirmed": 0, "observed": 0, "global": 0, "superseded": 0},
                 "writes": False,
             }
+            if include_superseded:
+                result["superseded_records"] = []
+            return result
 
         audited = confirmed_ids(home)
         project_id: str | None = None
         collected = []
+        collected_superseded = []
         counts = {"confirmed": 0, "observed": 0, "global": 0, "superseded": 0}
 
         if project is not None:
@@ -1196,6 +1221,8 @@ class RpcServer:
             collected.extend(pscan.active)
             if include_observed:
                 collected.extend(pscan.observed)
+            if include_superseded:
+                collected_superseded.extend(pscan.superseded)
 
         if include_global or project is None:
             gscan = read_memory(global_memory(home), "global", audited, home=home)
@@ -1204,10 +1231,11 @@ class RpcServer:
             collected.extend(gscan.active)
             if include_observed:
                 collected.extend(gscan.observed)
+            if include_superseded:
+                collected_superseded.extend(gscan.superseded)
 
-        collected.sort(key=lambda rec: (rec.updated, rec.created, rec.id), reverse=True)
-        records = [
-            {
+        def _serialize_record(rec) -> dict[str, Any]:
+            return {
                 "id": rec.id,
                 "type": rec.type,
                 "scope": rec.scope,
@@ -1218,12 +1246,15 @@ class RpcServer:
                 "trust": rec.trust,
                 "tags": list(rec.tags),
                 "files": list(rec.files),
+                "supersedes": list(rec.supersedes),
+                "valid_to": rec.valid_to,
                 "body": rec.body,
                 "untrusted": True,
             }
-            for rec in collected[:limit]
-        ]
-        return {
+
+        collected.sort(key=lambda rec: (rec.updated, rec.created, rec.id), reverse=True)
+        records = [_serialize_record(rec) for rec in collected[:limit]]
+        payload: dict[str, Any] = {
             "home": str(home),
             "home_source": home_source,
             "project_id": project_id,
@@ -1231,6 +1262,10 @@ class RpcServer:
             "counts": counts,
             "writes": False,
         }
+        if include_superseded:
+            collected_superseded.sort(key=lambda rec: (rec.updated, rec.created, rec.id), reverse=True)
+            payload["superseded_records"] = [_serialize_record(rec) for rec in collected_superseded[:limit]]
+        return payload
 
     def _memory_recall(self, params: dict[str, Any]) -> dict[str, Any]:
         _check_allowed_params(
@@ -1316,6 +1351,285 @@ class RpcServer:
             "writes": False,
         }
 
+    @staticmethod
+    def _opt_str_list(
+        params: dict[str, Any],
+        key: str,
+        *,
+        max_items: int = 16,
+        max_item_len: int = 400,
+    ) -> list[str]:
+        raw = params.get(key)
+        if raw is None:
+            return []
+        if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+            raise _RpcError(ERR_INVALID_PARAMS, f"Parameter '{key}' must be an array of strings.")
+        cleaned: list[str] = []
+        for item in raw:
+            if "\x00" in item:
+                raise _RpcError(ERR_INVALID_PARAMS, f"Parameter '{key}' must not contain null bytes.")
+            stripped = item.strip()
+            if not stripped:
+                continue
+            if len(stripped) > max_item_len:
+                raise _RpcError(
+                    ERR_INVALID_PARAMS,
+                    f"An entry in '{key}' exceeds maximum length ({max_item_len}).",
+                )
+            cleaned.append(stripped)
+        if len(cleaned) > max_items:
+            raise _RpcError(ERR_INVALID_PARAMS, f"Parameter '{key}' accepts at most {max_items} items.")
+        return cleaned
+
+    def _inspect_memory_save(
+        self,
+        params: dict[str, Any],
+        *,
+        allow_stale_target: bool = False,
+    ) -> tuple[Path | None, Path, str, str | None, dict[str, Any]]:
+        """Validate and preview one memory creation or supersede. Never writes to disk."""
+        scope = _req_str(params, "scope", max_len=16)
+        if scope not in {"project", "global"}:
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'scope' must be 'project' or 'global'.")
+        type_name = _req_str(params, "type", max_len=32)
+        if type_name not in MEMORY_TYPES:
+            raise _RpcError(
+                ERR_INVALID_PARAMS,
+                "Parameter 'type' must be preference, decision, fact, checkpoint, or question.",
+            )
+        title = _req_str(params, "title", max_len=MAX_TITLE_CHARS)
+        body = _req_str(params, "body", max_len=MAX_BODY_CHARS)
+        tags = self._opt_str_list(params, "tags", max_items=16, max_item_len=32)
+        files = self._opt_str_list(params, "files", max_items=16, max_item_len=200)
+        supersedes = _opt_str(params, "supersedes", max_len=64)
+        source = _opt_str(params, "source", max_len=16) or "user"
+        if source != "user":
+            raise _RpcError(ERR_INVALID_PARAMS, "Desktop memory creation only supports user-authored notes.")
+
+        raw_project = _opt_str(params, "project_path")
+        if scope == "project" and raw_project is None:
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'project_path' is required for project memory.")
+        if scope == "global" and files:
+            raise OwlogError(Exit.USAGE, "Project file references are only allowed on project-scoped notes.")
+
+        project = _resolve_project_dir(raw_project) if (scope == "project" and raw_project is not None) else None
+        home, home_source = _resolve_read_home(_opt_str(params, "home"), project)
+
+        validate_new(title, body, type_name, tags)
+        if looks_like_credential(title, body, *tags, *files):
+            raise OwlogError(Exit.SECRET, SECRET_MESSAGE)
+
+        validated_files: tuple[str, ...] = ()
+        if files:
+            from owlog.evidence import validate_file_refs
+
+            validated_files = validate_file_refs(files, project_root=project)
+
+        project_id: str | None = None
+        if scope == "project":
+            assert project is not None
+            if not home.exists():
+                raise OwlogError(Exit.UNREGISTERED, "This directory is not a registered project.")
+            registration = load_bound_project(home, project)
+            if registration is None:
+                raise OwlogError(Exit.UNREGISTERED, "This directory is not a registered project.")
+            project_id = registration.project_id
+
+        mem_dir = project_memory(home, project_id) if scope == "project" and project_id else global_memory(home)
+        if mem_dir.exists():
+            refuse_symlinks_under_home(home, mem_dir)
+
+        supersedes_target: dict[str, Any] | None = None
+        supersedes_file_sha = "absent"
+        supersedes_active = supersedes is None
+        trust_transition = "new_confirmed"
+        duplicate_record_id: str | None = None
+
+        if home.exists():
+            audited = confirmed_ids(home)
+            scan = read_memory(mem_dir, scope, audited, home=home)
+            body_digest = content_hash(body)
+            for existing in scan.active:
+                if existing.content_hash == body_digest:
+                    duplicate_record_id = existing.id
+                    break
+            if supersedes is not None:
+                require_record_id(supersedes)
+                old_path = safe_child(mem_dir, f"{supersedes}.md")
+                if is_link_or_reparse(old_path):
+                    raise OwlogError(Exit.PATH, "Refusing symlinked memory record.")
+                if not old_path.is_file():
+                    if not allow_stale_target:
+                        raise OwlogError(Exit.PATH, "The note you are trying to update was not found.")
+                else:
+                    verify_memory_path(home, old_path)
+                    with open_verified_read(home, old_path) as stream:
+                        raw_old = stream.read()
+                    supersedes_file_sha = hashlib.sha256(raw_old).hexdigest()
+                    active_by_id = {rec.id: rec for rec in (*scan.active, *scan.observed)}
+                    target = active_by_id.get(supersedes)
+                    if target is None:
+                        if not allow_stale_target:
+                            raise OwlogError(
+                                Exit.USAGE,
+                                "Only an active note can be updated; this version was already superseded.",
+                            )
+                    else:
+                        supersedes_active = True
+                        supersedes_target = {
+                            "id": target.id,
+                            "title": target.title,
+                            "type": target.type,
+                            "source": target.source,
+                            "trust": target.trust,
+                            "updated": target.updated,
+                        }
+                        trust_transition = (
+                            "explicit_user_confirmation"
+                            if target.trust != "confirmed"
+                            else "supersede_confirmed"
+                        )
+        elif supersedes is not None and not allow_stale_target:
+            raise OwlogError(Exit.PATH, "The note you are trying to update was not found.")
+
+        planned_changes: list[str] = []
+        if duplicate_record_id is not None:
+            planned_changes.append(f"Existing identical note ({duplicate_record_id}) already stored; no duplicate will be created.")
+        else:
+            if not home.exists():
+                planned_changes.append("Create local OwlogBrain memory folder")
+            planned_changes.append(
+                f"Save new confirmed {scope} note as local Markdown and update local search index"
+            )
+            if supersedes_target is not None:
+                planned_changes.append(
+                    f"Mark previous version ({supersedes_target['id']}) as superseded while keeping it in history"
+                )
+
+        canonical_proj = canonical_project_path(project) if project is not None else ""
+        digest_input = {
+            "scope": scope,
+            "project_path": canonical_proj,
+            "project_id": project_id or "global",
+            "home": str(home),
+            "home_exists": home.exists(),
+            "type": type_name,
+            "title": title,
+            "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+            "tags": tags,
+            "files": list(validated_files),
+            "source": source,
+            "supersedes": supersedes or "",
+            "supersedes_active": supersedes_active,
+            "supersedes_file_sha": supersedes_file_sha,
+            "duplicate_record_id": duplicate_record_id or "",
+        }
+        preview_digest = hashlib.sha256(
+            json.dumps(digest_input, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+        payload: dict[str, Any] = {
+            "scope": scope,
+            "project_path": canonical_proj or None,
+            "project_id": project_id,
+            "home": str(home),
+            "home_source": home_source,
+            "type": type_name,
+            "title": title,
+            "body": body,
+            "tags": tags,
+            "files": list(validated_files),
+            "source": source,
+            "trust": "confirmed",
+            "supersedes": supersedes,
+            "supersedes_target": supersedes_target,
+            "trust_transition": trust_transition,
+            "duplicate_record_id": duplicate_record_id,
+            "planned_changes": planned_changes,
+            "preview_digest": preview_digest,
+            "writes": False,
+        }
+        return project, home, home_source, project_id, payload
+
+    def _memory_save_preview(self, params: dict[str, Any]) -> dict[str, Any]:
+        _check_allowed_params(
+            params,
+            frozenset({"scope", "project_path", "home", "type", "title", "body", "tags", "files", "supersedes", "source"}),
+        )
+        _, _, _, _, payload = self._inspect_memory_save(params)
+        return payload
+
+    def _memory_save_apply(self, params: dict[str, Any]) -> dict[str, Any]:
+        if not self.allow_writes:
+            raise _RpcError(ERR_METHOD_NOT_FOUND, "Write methods are disabled in read-only mode.")
+        _check_allowed_params(
+            params,
+            frozenset(
+                {
+                    "scope",
+                    "project_path",
+                    "home",
+                    "type",
+                    "title",
+                    "body",
+                    "tags",
+                    "files",
+                    "supersedes",
+                    "source",
+                    "expected_preview_digest",
+                }
+            ),
+        )
+        expected_digest = _req_str(params, "expected_preview_digest", max_len=64)
+        if not _SHA256_HEX.fullmatch(expected_digest):
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'expected_preview_digest' must be a 64-char hex digest.")
+
+        preview_params = {k: v for k, v in params.items() if k != "expected_preview_digest"}
+        project, home, home_source, project_id, preview = self._inspect_memory_save(
+            preview_params,
+            allow_stale_target=True,
+        )
+        if preview["preview_digest"] != expected_digest:
+            raise _RpcError(
+                ERR_STALE_PREVIEW,
+                "The note or existing memory changed since preview. Please review the updated preview.",
+                {"category": "stale_preview"},
+            )
+        if preview["supersedes"] is not None and preview["supersedes_target"] is None:
+            raise OwlogError(
+                Exit.USAGE,
+                "Only an active note can be updated; this version was already superseded.",
+            )
+
+        ensure_home(home)
+        result = store_remember(
+            home,
+            scope=preview["scope"],
+            project_id=project_id,
+            type_name=preview["type"],
+            title=preview["title"],
+            body=preview["body"],
+            tags=list(preview["tags"]),
+            supersedes=preview["supersedes"],
+            source="user",
+            files=list(preview["files"]),
+            project_root=project,
+        )
+        status_label = "dedup" if result.dedup else ("superseded" if preview["supersedes"] else "created")
+        return {
+            "status": status_label,
+            "record_id": result.record_id,
+            "dedup": result.dedup,
+            "scope": preview["scope"],
+            "project_id": project_id,
+            "home": str(home),
+            "home_source": home_source,
+            "source": "user",
+            "trust": "confirmed",
+            "superseded_id": preview["supersedes"],
+            "writes": not result.dedup,
+        }
+
     def _checkpoint_list(self, params: dict[str, Any]) -> dict[str, Any]:
         _check_allowed_params(params, frozenset({"project_path", "home"}))
         project = _resolve_project_dir(_req_str(params, "project_path"))
@@ -1352,6 +1666,270 @@ class RpcServer:
             "project_path": str(project),
             "checkpoint": report,
             "writes": False,
+        }
+
+    def _checkpoint_get(self, params: dict[str, Any]) -> dict[str, Any]:
+        _check_allowed_params(params, frozenset({"project_path", "checkpoint_id", "home"}))
+        project = _resolve_project_dir(_req_str(params, "project_path"))
+        assert project is not None
+        cp_id = _req_str(params, "checkpoint_id", max_len=64)
+        if not RECORD_ID_RE.fullmatch(cp_id):
+            raise _RpcError(ERR_INVALID_PARAMS, "Invalid checkpoint identifier.")
+        home, home_source = _resolve_read_home(_opt_str(params, "home"), project)
+        project_id = path_project_id(project)
+        cp_root = checkpoint_dir(home, project_id)
+        items_dir = cp_root / "items"
+        target = safe_child(items_dir, f"{cp_id}.json")
+        if is_link_or_reparse(target) or not target.is_file():
+            raise OwlogError(Exit.PATH, "Checkpoint record was not found.")
+        refuse_symlinks_under_home(home, target)
+        verify_memory_path(home, target)
+        with open_verified_read(home, target) as stream:
+            record = json.loads(stream.read().decode("utf-8"))
+        if not isinstance(record, dict) or not checkpoint._valid_record(record, project_id, cp_id):
+            raise OwlogError(Exit.PATH, "Checkpoint record is unreadable or invalid.")
+        current_ptr = checkpoint._pointer(home, project_id)
+        is_current = bool(
+            current_ptr
+            and not current_ptr.get("invalid")
+            and current_ptr.get("checkpoint_id") == cp_id
+        )
+        return {
+            "home": str(home),
+            "home_source": home_source,
+            "project_path": str(project),
+            "project_id": project_id,
+            "is_current": is_current,
+            "checkpoint": record,
+            "writes": False,
+        }
+
+    def _inspect_checkpoint_save(
+        self,
+        params: dict[str, Any],
+    ) -> tuple[Path, Path, str, str, dict[str, Any]]:
+        """Validate and preview a new semantic checkpoint without writing."""
+        project = _resolve_project_dir(_req_str(params, "project_path"))
+        assert project is not None
+        home, home_source = _resolve_read_home(_opt_str(params, "home"), project)
+        if not home.exists():
+            raise OwlogError(Exit.UNREGISTERED, "This directory is not a registered project.")
+        registration = load_bound_project(home, project)
+        if registration is None:
+            raise OwlogError(Exit.UNREGISTERED, "This directory is not a registered project.")
+        project_id = registration.project_id
+
+        phase = _opt_str(params, "phase", max_len=checkpoint.MAX_ITEM_CHARS, allow_empty=True) or ""
+        task = _opt_str(params, "task", max_len=checkpoint.MAX_TASK_CHARS, allow_empty=True) or ""
+        next_action = _opt_str(params, "next_action", max_len=checkpoint.MAX_ITEM_CHARS, allow_empty=True) or ""
+        if not task.strip():
+            raise _RpcError(ERR_INVALID_PARAMS, "Current task is required to save a checkpoint.")
+
+        completed = self._opt_str_list(params, "completed", max_items=checkpoint.MAX_ITEMS, max_item_len=checkpoint.MAX_ITEM_CHARS)
+        incomplete = self._opt_str_list(params, "incomplete", max_items=checkpoint.MAX_ITEMS, max_item_len=checkpoint.MAX_ITEM_CHARS)
+        pending = self._opt_str_list(params, "pending", max_items=checkpoint.MAX_ITEMS, max_item_len=checkpoint.MAX_ITEM_CHARS)
+        approved = self._opt_str_list(params, "approved", max_items=checkpoint.MAX_ITEMS, max_item_len=checkpoint.MAX_ITEM_CHARS)
+        blockers = self._opt_str_list(params, "blockers", max_items=checkpoint.MAX_ITEMS, max_item_len=checkpoint.MAX_ITEM_CHARS)
+        files = self._opt_str_list(params, "files", max_items=checkpoint.MAX_ITEMS, max_item_len=200)
+        architecture = self._opt_str_list(params, "architecture", max_items=checkpoint.MAX_ITEMS, max_item_len=checkpoint.MAX_ITEM_CHARS)
+        bugs = self._opt_str_list(params, "bugs", max_items=checkpoint.MAX_ITEMS, max_item_len=checkpoint.MAX_ITEM_CHARS)
+        test_commands = self._opt_str_list(params, "test_commands", max_items=checkpoint.MAX_ITEMS, max_item_len=checkpoint.MAX_ITEM_CHARS)
+        test_results = self._opt_str_list(params, "test_results", max_items=checkpoint.MAX_ITEMS, max_item_len=checkpoint.MAX_ITEM_CHARS)
+        agent = _opt_str(params, "agent", max_len=32, allow_empty=True) or "unknown"
+        if agent not in checkpoint._AGENTS:
+            raise _RpcError(ERR_INVALID_PARAMS, "Unsupported source agent label.")
+
+        # Reuse exact checkpoint module validation & secret refusal before previewing.
+        normalized = {
+            "phase": checkpoint._short(phase, "phase") or "unknown",
+            "current_task": checkpoint._short(task, "task", limit=checkpoint.MAX_TASK_CHARS) or "unknown",
+            "completed": checkpoint._items(completed, "completed"),
+            "incomplete": checkpoint._items(incomplete, "incomplete"),
+            "pending_decisions": checkpoint._items(pending, "pending decision"),
+            "approved_decisions": [
+                {"text": item, "provenance": "caller-reported"}
+                for item in checkpoint._items(approved, "approved decision")
+            ],
+            "blockers": checkpoint._items(blockers, "blocker"),
+            "architecture_decisions": checkpoint._items(architecture, "architecture decision"),
+            "known_bugs": checkpoint._items(bugs, "bug"),
+            "test_commands": checkpoint._items(test_commands, "test command"),
+            "test_results": [checkpoint._result(item) for item in checkpoint._items(test_results, "test result")],
+            "next_action": checkpoint._short(next_action, "next action") or "unknown",
+            "agent_source": agent,
+        }
+        checkpoint._refuse_secrets(normalized, files)
+        if checkpoint._input_size(normalized) > checkpoint.MAX_INPUT_CHARS:
+            raise OwlogError(Exit.USAGE, "Checkpoint input is larger than the cap.")
+
+        file_fingerprints = [checkpoint._fingerprint(project, relative) for relative in checkpoint._items(files, "file")]
+        git_state = checkpoint._git_facts(project)
+
+        cp_root = checkpoint_dir(home, project_id)
+        cur_file = cp_root / "current.json"
+        current_pointer_sha = "absent"
+        previous_checkpoint_id: str | None = None
+        if cur_file.is_file() and not is_link_or_reparse(cur_file):
+            verify_memory_path(home, cur_file)
+            with open_verified_read(home, cur_file) as stream:
+                raw_ptr = stream.read()
+            current_pointer_sha = hashlib.sha256(raw_ptr).hexdigest()
+            ptr = checkpoint._pointer(home, project_id)
+            if ptr and not ptr.get("invalid"):
+                previous_checkpoint_id = ptr.get("checkpoint_id")
+
+        canonical_proj = canonical_project_path(project)
+        digest_input = {
+            "project_path": canonical_proj,
+            "project_id": project_id,
+            "home": str(home),
+            "normalized": normalized,
+            "files": files,
+            "file_fingerprints": file_fingerprints,
+            "git_commit": git_state.get("commit", ""),
+            "git_branch": git_state.get("branch", ""),
+            "git_status": git_state.get("status", ""),
+            "git_dirty_fingerprint": git_state.get("dirty_fingerprint", ""),
+            "current_pointer_sha": current_pointer_sha,
+        }
+        preview_digest = hashlib.sha256(
+            json.dumps(digest_input, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+        planned_changes = [
+            "Save a new semantic checkpoint record in your local OwlogBrain history",
+            "Update the active project checkpoint pointer (previous checkpoints remain in history)",
+        ]
+        payload: dict[str, Any] = {
+            "project_path": canonical_proj,
+            "project_id": project_id,
+            "home": str(home),
+            "home_source": home_source,
+            "phase": normalized["phase"],
+            "current_task": normalized["current_task"],
+            "completed": normalized["completed"],
+            "incomplete": normalized["incomplete"],
+            "pending_decisions": normalized["pending_decisions"],
+            "approved_decisions": [item["text"] for item in normalized["approved_decisions"]],
+            "blockers": normalized["blockers"],
+            "architecture_decisions": normalized["architecture_decisions"],
+            "known_bugs": normalized["known_bugs"],
+            "test_commands": normalized["test_commands"],
+            "test_results": test_results,
+            "next_action": normalized["next_action"],
+            "agent_source": agent,
+            "files": files,
+            "relevant_files": file_fingerprints,
+            "git": git_state,
+            "previous_checkpoint_id": previous_checkpoint_id,
+            "tests_executed": False,
+            "mechanical_preserved_note": (
+                "Repository Git metadata is captured automatically and kept separate from your semantic summary. "
+                "OwlogBrain does not execute test commands."
+            ),
+            "planned_changes": planned_changes,
+            "preview_digest": preview_digest,
+            "writes": False,
+        }
+        return project, home, home_source, project_id, payload
+
+    def _checkpoint_save_preview(self, params: dict[str, Any]) -> dict[str, Any]:
+        _check_allowed_params(
+            params,
+            frozenset(
+                {
+                    "project_path",
+                    "home",
+                    "phase",
+                    "task",
+                    "completed",
+                    "incomplete",
+                    "pending",
+                    "approved",
+                    "blockers",
+                    "files",
+                    "architecture",
+                    "bugs",
+                    "test_commands",
+                    "test_results",
+                    "next_action",
+                    "agent",
+                }
+            ),
+        )
+        _, _, _, _, payload = self._inspect_checkpoint_save(params)
+        return payload
+
+    def _checkpoint_save_apply(self, params: dict[str, Any]) -> dict[str, Any]:
+        if not self.allow_writes:
+            raise _RpcError(ERR_METHOD_NOT_FOUND, "Write methods are disabled in read-only mode.")
+        _check_allowed_params(
+            params,
+            frozenset(
+                {
+                    "project_path",
+                    "home",
+                    "phase",
+                    "task",
+                    "completed",
+                    "incomplete",
+                    "pending",
+                    "approved",
+                    "blockers",
+                    "files",
+                    "architecture",
+                    "bugs",
+                    "test_commands",
+                    "test_results",
+                    "next_action",
+                    "agent",
+                    "expected_preview_digest",
+                }
+            ),
+        )
+        expected_digest = _req_str(params, "expected_preview_digest", max_len=64)
+        if not _SHA256_HEX.fullmatch(expected_digest):
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'expected_preview_digest' must be a 64-char hex digest.")
+
+        preview_params = {k: v for k, v in params.items() if k != "expected_preview_digest"}
+        project, home, home_source, project_id, preview = self._inspect_checkpoint_save(preview_params)
+        if preview["preview_digest"] != expected_digest:
+            raise _RpcError(
+                ERR_STALE_PREVIEW,
+                "The repository or latest checkpoint changed since preview. Please refresh the preview.",
+                {"category": "stale_preview"},
+            )
+
+        saved = checkpoint.save(
+            home,
+            project,
+            phase=preview["phase"] if preview["phase"] != "unknown" else "",
+            task=preview["current_task"],
+            completed=list(preview["completed"]),
+            incomplete=list(preview["incomplete"]),
+            pending=list(preview["pending_decisions"]),
+            approved=list(preview["approved_decisions"]),
+            blockers=list(preview["blockers"]),
+            files=list(preview["files"]),
+            architecture=list(preview["architecture_decisions"]),
+            bugs=list(preview["known_bugs"]),
+            test_commands=list(preview["test_commands"]),
+            test_results=list(preview["test_results"]),
+            next_action=preview["next_action"] if preview["next_action"] != "unknown" else "",
+            agent="" if preview["agent_source"] == "unknown" else preview["agent_source"],
+        )
+        return {
+            "status": "saved",
+            "checkpoint_id": saved["checkpoint_id"],
+            "project_id": project_id,
+            "project_path": preview["project_path"],
+            "home": str(home),
+            "home_source": home_source,
+            "phase": saved["phase"],
+            "current_task": saved["current_task"],
+            "created_at": saved["created_at"],
+            "tests_executed": False,
+            "writes": True,
         }
 
     def _checkpoint_resume(self, params: dict[str, Any]) -> dict[str, Any]:

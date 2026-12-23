@@ -94,6 +94,8 @@ export interface MemoryRecordItem {
   trust: string;
   tags: string[];
   files: string[];
+  supersedes?: string[];
+  valid_to?: string | null;
   body: string;
   untrusted: boolean;
 }
@@ -108,6 +110,7 @@ export interface MemoryCounts {
 export interface MemoryListResult {
   project_id: string | null;
   records: MemoryRecordItem[];
+  superseded_records?: MemoryRecordItem[];
   counts: MemoryCounts;
   writes: boolean;
 }
@@ -234,6 +237,152 @@ export interface ProjectEnrollmentResult {
   home_source: string;
   shared: boolean;
   created_files: string[];
+  writes: boolean;
+}
+
+export type MemoryNoteType = "decision" | "fact" | "preference" | "question" | "checkpoint";
+
+export interface MemorySaveInput {
+  scope: "project" | "global";
+  project_path: string | null;
+  type: MemoryNoteType;
+  title: string;
+  body: string;
+  tags: string[];
+  files: string[];
+  supersedes: string | null;
+}
+
+export interface SupersedesTarget {
+  id: string;
+  title: string;
+  type: string;
+  source: string;
+  trust: string;
+  updated: string;
+}
+
+export interface MemorySavePreview {
+  scope: "project" | "global";
+  project_path: string | null;
+  project_id: string | null;
+  home: string;
+  home_source: string;
+  type: MemoryNoteType;
+  title: string;
+  body: string;
+  tags: string[];
+  files: string[];
+  source: string;
+  trust: string;
+  supersedes: string | null;
+  supersedes_target: SupersedesTarget | null;
+  trust_transition: string;
+  duplicate_record_id: string | null;
+  planned_changes: string[];
+  preview_digest: string;
+  approval_token: string;
+  approval_expires_in_secs: number;
+  writes: boolean;
+}
+
+export interface MemorySaveResult {
+  status: string;
+  record_id: string;
+  dedup: boolean;
+  scope: string;
+  project_id: string | null;
+  home: string;
+  home_source: string;
+  source: string;
+  trust: string;
+  superseded_id: string | null;
+  writes: boolean;
+}
+
+export interface CheckpointSaveInput {
+  project_path: string;
+  phase: string;
+  task: string;
+  completed: string[];
+  incomplete: string[];
+  next_action: string;
+  blockers: string[];
+  files: string[];
+  test_results: string[];
+  test_commands: string[];
+  pending: string[];
+  approved: string[];
+  architecture: string[];
+  bugs: string[];
+}
+
+export interface CheckpointSavePreview {
+  project_path: string;
+  project_id: string;
+  home: string;
+  home_source: string;
+  phase: string;
+  current_task: string;
+  completed: string[];
+  incomplete: string[];
+  pending_decisions: string[];
+  approved_decisions: string[];
+  blockers: string[];
+  architecture_decisions: string[];
+  known_bugs: string[];
+  test_commands: string[];
+  test_results: string[];
+  next_action: string;
+  agent_source: string;
+  files: string[];
+  relevant_files: Array<{ path: string; present?: boolean }>;
+  git: { branch?: string; commit?: string; status?: string };
+  previous_checkpoint_id: string | null;
+  tests_executed: boolean;
+  mechanical_preserved_note: string;
+  planned_changes: string[];
+  preview_digest: string;
+  approval_token: string;
+  approval_expires_in_secs: number;
+  writes: boolean;
+}
+
+export interface CheckpointSaveResult {
+  status: string;
+  checkpoint_id: string;
+  project_id: string;
+  project_path: string;
+  home: string;
+  home_source: string;
+  phase: string;
+  current_task: string;
+  created_at: string;
+  tests_executed: boolean;
+  writes: boolean;
+}
+
+export interface CheckpointDetailResult {
+  project_path: string;
+  project_id: string;
+  is_current: boolean;
+  checkpoint: {
+    checkpoint_id?: string;
+    created_at?: string;
+    phase?: string;
+    current_task?: string;
+    next_action?: string;
+    agent_source?: string;
+    completed?: string[];
+    incomplete?: string[];
+    blockers?: string[];
+    pending_decisions?: string[];
+    architecture_decisions?: string[];
+    known_bugs?: string[];
+    test_results?: Array<{ command?: string; result?: string } | string>;
+    relevant_files?: Array<{ path: string; present?: boolean }>;
+    git?: { branch?: string; commit?: string; status?: string };
+  };
   writes: boolean;
 }
 

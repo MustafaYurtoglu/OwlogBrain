@@ -52,6 +52,12 @@ pub fn run() {
             commands::cancel_enrollment_preview,
             commands::confirm_project_enrollment,
             commands::open_registered_project_folder,
+            commands::cancel_approval,
+            commands::preview_memory_save,
+            commands::confirm_memory_save,
+            commands::preview_checkpoint_save,
+            commands::confirm_checkpoint_save,
+            commands::get_checkpoint_detail,
         ])
         .build(tauri::generate_context!())
         .expect("error while building OwlogBrain desktop shell");

@@ -301,11 +301,19 @@ export function App() {
           )}
 
           {activeView === "memory" && (
-            <MemoryView activeProject={activeProject} locale={locale} />
+            <MemoryView
+              activeProject={activeProject}
+              locale={locale}
+              onDataChanged={() => loadCoreData(false)}
+            />
           )}
 
           {activeView === "checkpoints" && (
-            <CheckpointsView activeProject={activeProject} locale={locale} />
+            <CheckpointsView
+              activeProject={activeProject}
+              locale={locale}
+              onDataChanged={() => loadCoreData(false)}
+            />
           )}
 
           {activeView === "agents" && (

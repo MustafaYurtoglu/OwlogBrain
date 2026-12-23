@@ -1,25 +1,38 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { BookmarkPlus, Check, Copy, GitBranch, History } from "lucide-react";
+import { BookmarkPlus, Check, CheckCircle2, Copy, GitBranch, History, X } from "lucide-react";
 import { Button } from "react-aria-components";
 import { BrandMark } from "../components/BrandMark";
-import { PhaseNotice } from "../components/PhaseNotice";
+import { CheckpointDialog } from "../components/CheckpointDialog";
 import { StatusBadge } from "../components/StatusBadge";
-import { translate, type TranslationKey } from "../i18n";
-import type { CheckpointsBundleResult, Locale, ProjectSummary } from "../types";
+import { friendlyAgentName, translate, type TranslationKey } from "../i18n";
+import type {
+  CheckpointDetailResult,
+  CheckpointSaveResult,
+  CheckpointsBundleResult,
+  Locale,
+  ProjectSummary,
+} from "../types";
 
 interface CheckpointsViewProps {
   activeProject: ProjectSummary | null;
   locale: Locale;
+  onDataChanged?: () => Promise<void>;
 }
 
-export function CheckpointsView({ activeProject, locale }: CheckpointsViewProps) {
+const HANDOFF_TARGETS = ["", "antigravity", "gemini", "codex", "claude", "grok"] as const;
+
+export function CheckpointsView({ activeProject, locale, onDataChanged }: CheckpointsViewProps) {
   const t = (k: TranslationKey) => translate(locale, k);
   const [bundle, setBundle] = useState<CheckpointsBundleResult | null>(null);
+  const [recipient, setRecipient] = useState<string>("");
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [showSaveNotice, setShowSaveNotice] = useState(false);
+  const [saveDialogOpen, setSaveDialogOpen] = useState(false);
+  const [selectedDetail, setSelectedDetail] = useState<CheckpointDetailResult | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
 
   const load = useCallback(async () => {
     if (!activeProject || !activeProject.exists) {
@@ -32,17 +45,22 @@ export function CheckpointsView({ activeProject, locale }: CheckpointsViewProps)
       const data = await invoke<CheckpointsBundleResult>("get_checkpoints", {
         projectPath: activeProject.primary_path,
         includeObserved: true,
+        recipient: recipient || null,
       });
       setBundle(data);
     } catch (err) {
-      const msg = typeof err === "object" && err && "message" in err ? String((err as { message: unknown }).message) : String(err);
+      const msg =
+        typeof err === "object" && err && "message" in err
+          ? String((err as { message: unknown }).message)
+          : String(err);
       setErrorMsg(msg);
     } finally {
       setLoading(false);
     }
-  }, [activeProject]);
+  }, [activeProject, recipient]);
 
   useEffect(() => {
+    setSelectedDetail(null);
     void load();
   }, [load]);
 
@@ -55,6 +73,38 @@ export function CheckpointsView({ activeProject, locale }: CheckpointsViewProps)
     } catch {
       // Clipboard API unavailable in restricted test env
     }
+  };
+
+  const handleInspectHistory = async (checkpointId: string) => {
+    if (!activeProject?.exists) return;
+    if (selectedDetail?.checkpoint.checkpoint_id === checkpointId) {
+      setSelectedDetail(null);
+      return;
+    }
+    setDetailLoading(true);
+    setErrorMsg(null);
+    try {
+      const detail = await invoke<CheckpointDetailResult>("get_checkpoint_detail", {
+        projectPath: activeProject.primary_path,
+        checkpointId,
+      });
+      setSelectedDetail(detail);
+    } catch (err) {
+      const msg =
+        typeof err === "object" && err && "message" in err
+          ? String((err as { message: unknown }).message)
+          : String(err);
+      setErrorMsg(msg);
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const handleSaved = async (_result: CheckpointSaveResult) => {
+    setSelectedDetail(null);
+    setSuccessMsg(t("checkpoints.savedSuccess"));
+    await load();
+    if (onDataChanged) await onDataChanged();
   };
 
   if (!activeProject) {
@@ -72,25 +122,28 @@ export function CheckpointsView({ activeProject, locale }: CheckpointsViewProps)
 
   const latest = bundle?.latest;
   const status = latest?.status ?? "absent";
-  const statusTone = status === "current" ? "ok" : status === "stale" ? "warn" : "neutral";
+  const statusTone =
+    status === "current" ? "ok" : status === "stale" ? "warn" : status === "invalid" ? "err" : "neutral";
   const statusLabel =
     status === "current"
       ? t("checkpoints.current")
       : status === "stale"
-      ? t("checkpoints.stale")
-      : t("checkpoints.absent");
+        ? t("checkpoints.stale")
+        : status === "absent"
+          ? t("checkpoints.absent")
+          : t("checkpoints.unknown");
   const historyRows = bundle?.history?.checkpoints ?? [];
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight">{t("checkpoints.title")}</h1>
           <p className="text-[13px] mt-1" style={{ color: "var(--text-muted)" }}>
             {t("checkpoints.subtitle")}
           </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
           {status !== "absent" && bundle?.resume_text && (
             <Button
               onPress={() => void handleCopy()}
@@ -110,8 +163,12 @@ export function CheckpointsView({ activeProject, locale }: CheckpointsViewProps)
             </Button>
           )}
           <Button
-            onPress={() => setShowSaveNotice((v) => !v)}
-            className="focus-ring inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[13px] font-medium cursor-pointer"
+            isDisabled={!activeProject.exists}
+            onPress={() => {
+              setSuccessMsg(null);
+              setSaveDialogOpen(true);
+            }}
+            className="focus-ring inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[13px] font-medium cursor-pointer disabled:opacity-50"
             style={{ backgroundColor: "var(--primary)", color: "var(--primary-fg)" }}
           >
             <BookmarkPlus className="w-4 h-4" aria-hidden="true" />
@@ -120,12 +177,28 @@ export function CheckpointsView({ activeProject, locale }: CheckpointsViewProps)
         </div>
       </div>
 
-      {showSaveNotice && (
-        <PhaseNotice
-          title={t("checkpoints.save")}
-          body={t("checkpoints.saveDeferred")}
-          onDismiss={() => setShowSaveNotice(false)}
-        />
+      {successMsg && (
+        <div
+          role="status"
+          className="rounded-xl border px-4 py-2.5 flex items-center justify-between gap-3 text-xs"
+          style={{
+            backgroundColor: "var(--ok-bg)",
+            borderColor: "var(--ok-border)",
+            color: "var(--ok-fg)",
+          }}
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{successMsg}</span>
+          </div>
+          <Button
+            aria-label={t("projects.enrollClose")}
+            onPress={() => setSuccessMsg(null)}
+            className="focus-ring p-1 rounded cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </Button>
+        </div>
       )}
 
       {errorMsg && (
@@ -257,41 +330,119 @@ export function CheckpointsView({ activeProject, locale }: CheckpointsViewProps)
                 </span>
               </div>
               <ul>
-                {historyRows.map((row, idx) => (
-                  <li
-                    key={row.checkpoint_id}
-                    className={`px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs ${idx > 0 ? "border-t" : ""}`}
-                    style={{ borderColor: "var(--border)" }}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-medium">
-                          {row.phase ? `Phase ${row.phase}` : row.checkpoint_id}
+                {historyRows.map((row, idx) => {
+                  const expanded = selectedDetail?.checkpoint.checkpoint_id === row.checkpoint_id;
+                  return (
+                    <li
+                      key={row.checkpoint_id}
+                      className={idx > 0 ? "border-t" : ""}
+                      style={{ borderColor: "var(--border)" }}
+                    >
+                      <Button
+                        onPress={() => void handleInspectHistory(row.checkpoint_id)}
+                        aria-expanded={expanded}
+                        className="focus-ring w-full px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-left cursor-pointer interactive-row"
+                        style={{
+                          backgroundColor: expanded ? "var(--surface-subtle)" : "transparent",
+                        }}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-medium">
+                              {row.phase ? `Phase ${row.phase}` : row.checkpoint_id}
+                            </span>
+                            {row.current && <StatusBadge tone="accent">{t("checkpoints.current")}</StatusBadge>}
+                          </div>
+                          {row.current_task && (
+                            <p className="truncate max-w-xl mt-0.5" style={{ color: "var(--text-muted)" }}>
+                              {row.current_task}
+                            </p>
+                          )}
+                        </div>
+                        <span className="font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
+                          {row.created_at ? row.created_at.slice(0, 16).replace("T", " ") : row.checkpoint_id}
                         </span>
-                        {row.current && <StatusBadge tone="accent">{t("checkpoints.current")}</StatusBadge>}
-                      </div>
-                      {row.current_task && (
-                        <p className="truncate max-w-xl mt-0.5" style={{ color: "var(--text-muted)" }}>
-                          {row.current_task}
-                        </p>
+                      </Button>
+
+                      {expanded && selectedDetail && (
+                        <div
+                          className="px-5 pb-4 pt-2 border-t text-xs space-y-2.5"
+                          style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-subtle)" }}
+                        >
+                          {!selectedDetail.is_current && (
+                            <p className="text-[11px] font-medium" style={{ color: "var(--warn-fg)" }}>
+                              {t("checkpoints.historicalNotice")}
+                            </p>
+                          )}
+                          <div className="space-y-1">
+                            <div>
+                              <strong>{t("checkpoints.task")}:</strong> {selectedDetail.checkpoint.current_task || "—"}
+                            </div>
+                            <div>
+                              <strong>{t("checkpoints.nextAction")}:</strong> {selectedDetail.checkpoint.next_action || "—"}
+                            </div>
+                            {selectedDetail.checkpoint.completed && selectedDetail.checkpoint.completed.length > 0 && (
+                              <div>
+                                <strong>{t("checkpoints.completed")}:</strong>{" "}
+                                {selectedDetail.checkpoint.completed.join(" · ")}
+                              </div>
+                            )}
+                            {selectedDetail.checkpoint.incomplete && selectedDetail.checkpoint.incomplete.length > 0 && (
+                              <div>
+                                <strong>{t("checkpoints.incompleteLabel")}:</strong>{" "}
+                                {selectedDetail.checkpoint.incomplete.join(" · ")}
+                              </div>
+                            )}
+                            {selectedDetail.checkpoint.blockers && selectedDetail.checkpoint.blockers.length > 0 && (
+                              <div>
+                                <strong>{t("checkpoints.blockersLabel")}:</strong>{" "}
+                                {selectedDetail.checkpoint.blockers.join(" · ")}
+                              </div>
+                            )}
+                          </div>
+                        </div>
                       )}
-                    </div>
-                    <span className="font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
-                      {row.created_at ? row.created_at.slice(0, 16).replace("T", " ") : row.checkpoint_id}
-                    </span>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
+              {detailLoading && (
+                <div className="px-5 py-2 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  {t("engine.connecting")}
+                </div>
+              )}
             </section>
           )}
 
           {bundle?.resume_text && (
-            <details className="card rounded-xl px-5 py-3.5 text-xs">
-              <summary className="focus-ring cursor-pointer font-medium rounded">
-                {t("checkpoints.handoffHeading")}
-              </summary>
+            <section className="card rounded-xl p-5 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-sm font-semibold">{t("checkpoints.handoffHeading")}</h2>
+                <div className="flex items-center gap-2">
+                  <label htmlFor="cp-target-host" className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    {t("checkpoints.targetHostLabel")}
+                  </label>
+                  <select
+                    id="cp-target-host"
+                    value={recipient}
+                    onChange={(e) => setRecipient(e.target.value)}
+                    className="focus-ring rounded-md border px-2.5 py-1 text-xs"
+                    style={{
+                      backgroundColor: "var(--surface)",
+                      borderColor: "var(--border)",
+                      color: "var(--text)",
+                    }}
+                  >
+                    {HANDOFF_TARGETS.map((host) => (
+                      <option key={host || "all"} value={host}>
+                        {host ? friendlyAgentName(host) : t("checkpoints.allHosts")}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
               <pre
-                className="mt-3 p-3 rounded-lg border text-[11px] font-mono whitespace-pre-wrap overflow-x-auto"
+                className="p-3 rounded-lg border text-[11px] font-mono whitespace-pre-wrap overflow-x-auto"
                 style={{
                   backgroundColor: "var(--surface-subtle)",
                   borderColor: "var(--border)",
@@ -300,10 +451,19 @@ export function CheckpointsView({ activeProject, locale }: CheckpointsViewProps)
               >
                 {bundle.resume_text}
               </pre>
-            </details>
+            </section>
           )}
         </>
       )}
+
+      <CheckpointDialog
+        isOpen={saveDialogOpen}
+        activeProject={activeProject}
+        defaultPhase={latest?.phase && latest.phase !== "unknown" ? latest.phase : ""}
+        locale={locale}
+        onClose={() => setSaveDialogOpen(false)}
+        onSaved={handleSaved}
+      />
     </div>
   );
 }
