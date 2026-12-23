@@ -35,7 +35,7 @@ Owlog Brain takes a **local-first, security-bounded** approach:
 
 ### Planned (Not Implemented Yet)
 
-- **Minimalist Cross-Platform Desktop Application (Phase 11 — Architecture Approved, Phase 11.2 In Progress):** Planned for macOS and Windows as first-class platforms following Phase 10.5 closure. Phase 11.1 architecture and skill/repository research ([Phase 11.1 report](docs/architecture/2026-12-23-phase-11.1-desktop-architecture-and-skill-research.md), [ADR-004](docs/architecture/ADR-004-desktop-architecture.md), [ADR-005](docs/architecture/ADR-005-python-sidecar-and-ipc.md)) received owner approval for **Tauri v2 + React 19 + TypeScript + Vite + Tailwind CSS + React Aria Components** wrapping the existing Python/SQLite/Markdown engine over portless local stdio JSON-RPC (subject to Phase 11.2–11.6 validation gates).
+- **Minimalist Cross-Platform Desktop Application (Phase 11 — Phases 11.1–11.4 Complete; Phase 11.4.1 In Progress):** First-class macOS and Windows desktop shell built with **Tauri v2 + React 19 + TypeScript + Vite + Tailwind CSS + React Aria Components + Lucide React**, bundling the existing Python/SQLite/Markdown core via pinned `python-build-standalone` CPython `3.13.18` (`-I -B -u`) over portless framed stdio JSON-RPC 2.0 (`owlog/rpc.py`). Phase 11.4 delivered the minimalist collapsible-sidebar UI (`Projects`, `Memory`, `Checkpoints`, `Agents`, `Discover`, `Settings`), owner-approved OwlogBrain brand logo & OS icons (`.icns`/`.ico`/PNG), Light/Dark/System themes, English/Turkish localization, and strictly read-only backend wiring, visually verified on macOS `arm64`. Native Windows `x64` desktop packaging and Phase 11.5 write/approval workflows remain pending.
 
 ---
 
@@ -221,7 +221,12 @@ Owlog Brain has been evaluated both on deterministic local synthetic harnesses (
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for the complete phase history and schedule:
 1. **Phase 10.5 (`10.5.1`–`10.5.8` Complete):** Cross-platform macOS & Windows foundation closed. Verified by `6/6` cross-platform CI (run `50664207235`), physical Windows 11 native CLI + `19/19` independent non-admin standard-account isolation, and owner-accepted physical macOS Apple Silicon (`arm64`, macOS `26.6.2`, Python `3.14.6`) validation (`8/8` isolated POSIX CLI checks, `30/30` targeted regression tests, byte-identical real binding integrity, clean fixture removal; two non-blocking observations recorded in [docs/ROADMAP.md](docs/ROADMAP.md)).
-2. **Phase 11 (`11.1` Approved; `11.2+` Next):** Minimalist cross-platform desktop application for macOS and Windows. **Phase 11.1** architecture evaluation, individual skill/repository audit, UX architecture, and ADRs ([Phase 11.1 report](docs/architecture/2026-12-23-phase-11.1-desktop-architecture-and-skill-research.md), [ADR-004](docs/architecture/ADR-004-desktop-architecture.md), [ADR-005](docs/architecture/ADR-005-python-sidecar-and-ipc.md)) are approved by the project owner, subject to Phase 11.2–11.6 validation gates.
+2. **Phase 11 (`11.1`–`11.4` Complete on macOS `arm64`; `11.4.1` & `11.5+` Next):**
+   - **11.1:** Desktop architecture evaluation, individual skill/repo audit, and owner-approved [ADR-004](docs/architecture/ADR-004-desktop-architecture.md) / [ADR-005](docs/architecture/ADR-005-python-sidecar-and-ipc.md).
+   - **11.2:** Read-only framed stdio JSON-RPC 2.0 engine layer (`owlog/rpc.py`), `11/11` focused tests, and verified macOS `arm64` bundled CPython `3.13.18` runtime spike (Windows `x64` runtime validation pending).
+   - **11.3:** Native Tauri v2 desktop foundation under `desktop/` with Rust worker supervisor, minimal `core:default` capability lockdown, strict CSP, `6/6` Cargo tests, and verified macOS `OwlogBrain.app` launch (0 listening ports, 0 orphan workers).
+   - **11.4:** Minimalist 6-screen desktop UI (`Projects`, `Memory`, `Checkpoints`, `Agents`, `Discover`, `Settings`), English/Turkish localization, Light/Dark/System themes, owner-approved OwlogBrain brand logo & desktop icons (`.icns`, `.ico`, PNGs), read-only RPC integration, Vitest + `axe-core` accessibility tests, and native macOS visual verification.
+   - **11.4.1 (Next):** First-class Google Antigravity and Gemini CLI host integration before Phase 11.5 write/approval workflows.
 
 ---
 

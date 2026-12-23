@@ -1,7 +1,7 @@
 # Roadmap
 
 Phase 8.1 is a local commit. Phase 9 changes are ready for review. The Grok hook file is gitignored.
-Date: 2026-12-06. Status updated 2026-12-23.
+Date: 2026-12-06. Status updated 2026-12-24.
 
 The research sequence is [docs/research/10-roadmap.md](research/10-roadmap.md). This file is the one to follow. Phase 1 is smaller than that note: four commands, no skill install, no private `git init`, rebuild via `status --rebuild`.
 
@@ -153,7 +153,7 @@ Committed as `693c5c15cac6aff204208afc5e35969545299b11`. Added read-only enrollm
 | 10.2I | **Completed and verified** (`237/237` tests sequentially on Python 3.12.8, 3.13.1, 3.14.6; no new live-agent benchmark). Fixed scoped-npm (`@scope/pkg`) & uppercase slash-enum false stale refs, prioritized `discover` `readiness_gaps`/`tooling`/`workspace_packages`/explicit constraints within `1,750` chars, added `checkpoint save` `--current-task`/`--next-action` aliases & concise argument-error hints, improved hyphenated-compound & `signing`/`signature` recall robustness, kept `644`-char `STUB` (`+constraints`), and fixed benchmark extractor dotfile/exact-root matching. [Phase 10.2I final optimization](benchmarks/2026-12-14-phase-10.2I-final-optimization.md) |
 | 10.5 | **Cross-Platform Foundation (macOS & Windows First-Class)** *(complete — 10.5.1–10.5.8 closed)*. Subphases: **10.5.1** Cross-Platform Audit (complete), **10.5.2** Core Abstraction (complete), **10.5.3** Security, Git & Deadlines (complete), **10.5.4** Launchers, Hooks, Readiness, Agent Detection & OneDrive Notice (complete), **10.5.5** Cross-Platform Testing, Security Hardening & Pinned CI Workflow (complete), **10.5.6** Native Windows 11 & Hosted CI Baseline (complete), **10.5.7A** NTFS ACLs, HTTP Connection Cleanup & Lock Stabilization (complete, CI `50649697934` `6/6`), **10.5.7B** Ancestor Trust, Handle-Relative Creation, Post-Open Verification, Private Windows CI Roots & Independent Non-Admin Windows 11 Isolation (complete, CI `50655920984` `6/6` + physical Windows 11 `19/19`), **10.5.7C** Bounded Killable DNS Helper & Wall-Clock Streaming Deadlines (complete, CI `50664207235` `6/6`), and **10.5.8** Final Cross-Platform Foundation Validation *(complete — physical Windows 11 and owner-accepted physical macOS Apple Silicon validation closed: `8/8` isolated POSIX CLI checks, `30/30` targeted tests, byte-identical binding integrity, clean fixture removal, two non-blocking observations documented)*. Linux compatibility remains best-effort, not a mandatory release gate. |
 | Release Gate | **Pre-Push Public GitHub Publication Audit (`MustafaYurtoglu/OwlogBrain`)** *(completed)*. Full Git history, secrets, PII, local paths, licensing, documentation, and benchmark claims were audited prior to public release on `MustafaYurtoglu/OwlogBrain`. |
-| 11 | **Cross-Platform Desktop Application** *(Phase 11.1 approved by owner subject to Phase 11.2+ validation gates; no desktop frontend implemented yet)*. **Phase 11.1** approved **Tauri v2 + React 19 + TypeScript + Vite + Tailwind CSS + React Aria Components** wrapping the existing Python/SQLite/Markdown core via bundled `python-build-standalone` and portless framed stdio JSON-RPC, audited individual skill licenses/security, and defined minimalist UX and implementation phases ([Phase 11.1 report](architecture/2026-12-23-phase-11.1-desktop-architecture-and-skill-research.md) · [ADR-004](architecture/ADR-004-desktop-architecture.md) · [ADR-005](architecture/ADR-005-python-sidecar-and-ipc.md)). |
+| 11 | **Cross-Platform Desktop Application** *(Phases 11.1–11.4 complete on macOS `arm64`; Windows `x64` desktop validation pending; Phase 11.4.1 next)*. **11.1** approved Tauri v2 + React 19 + TS + Vite + Tailwind + React Aria ([ADR-004](architecture/ADR-004-desktop-architecture.md) · [ADR-005](architecture/ADR-005-python-sidecar-and-ipc.md)); **11.2** delivered read-only framed stdio JSON-RPC (`owlog/rpc.py`, `11/11` tests) + macOS `arm64` bundled CPython `3.13.18` validation ([Phase 11.2 report](architecture/2026-12-23-phase-11.2-validation-and-phase-11.3-plan.md)); **11.3** built native Tauri v2 shell (`desktop/`, `6/6` Cargo tests, `bc38aea`); **11.4** delivered minimalist 6-view UI, EN/TR localization, owner-approved OwlogBrain brand logo & OS icons (`.icns`/`.ico`/PNG), Vitest + `axe-core` tests, and native macOS visual verification. |
 
 ## Phase 10.5 — Cross-Platform Foundation (macOS & Windows First-Class)
 
@@ -191,23 +191,13 @@ Pre-push audit items verified prior to initial publication:
 
 ## Phase 11 — Cross-Platform Desktop Application
 
-Phase 10.5 is closed. **Phase 11.1** architecture is owner-approved subject to Phase 11.2–11.6 validation gates; no desktop frontend code has been implemented yet.
+Phase 10.5 is closed. **Phases 11.1–11.4** are complete and visually verified on macOS `arm64` (Windows `x64` desktop packaging and native Windows 11 desktop verification remain pending).
 
-1. **Phase 11.1 — Desktop architecture evaluation, skill/repository research, and ADRs (owner-approved):**
-   - Full evaluation report: [Phase 11.1 Desktop Architecture and Skill Research](architecture/2026-12-23-phase-11.1-desktop-architecture-and-skill-research.md)
-   - Architecture decision records: [ADR-004 — Desktop Application Architecture](architecture/ADR-004-desktop-architecture.md) and [ADR-005 — Self-Contained Python Runtime and Local IPC](architecture/ADR-005-python-sidecar-and-ipc.md)
-   - Approved stack: **Tauri v2 + React 19 + TypeScript + Vite + Tailwind CSS + React Aria Components** wrapping the existing Python/SQLite/Markdown core via a pinned `python-build-standalone` CPython sidecar over portless framed stdio JSON-RPC (with `Nuitka --standalone` as documented fallback only if a concrete blocker appears).
-   - Audited individual skill licenses/security from `addyosmani/agent-skills` and `vercel-labs/agent-skills` (none installed without explicit owner approval) and verified official tooling licenses.
-   - Defines minimal 4-view navigation (`Projects`, `Memory`, `Checkpoints`, `Discover` + slide-over `Settings`), first-launch experience, progressive disclosure, explicit approval dialogs, and a non-implemented extension seam for future cross-device sync.
-2. **Confirmed minimalist UI/UX product principles:**
-   - macOS and Windows as first-class platforms with consistent cross-platform behavior.
-   - Powerful internals with an extremely intuitive, simple user experience — no terminal required for ordinary users and no manual Python, Node.js, or Rust installation.
-   - Minimal navigation and visual clutter, with progressive disclosure of advanced settings.
-   - Automatic AI agent detection, simple project enrollment, clear memory and checkpoint management, integrated skill/MCP/repository discovery, and explicit security/permission prompts.
-   - Light and dark themes, accessible typography, and full keyboard navigation.
-   - Low startup time, low resource consumption, offline-first operation, no telemetry/background daemons, no mandatory cloud account or subscription.
-   - Explicitly **avoid** unnecessary dashboards, decorative metrics, complex configuration screens, and technical jargon.
-3. **Phase 11 implementation sequence:** `11.2` Python read-only JSON-RPC stdio worker & bundled runtime feasibility spike → `11.3` Tauri v2 shell, capability lockdown & IPC harness → `11.4` Minimalist React UI & accessibility implementation (`Projects`, `Memory`, `Checkpoints`) → `11.5` Unified Discovery, Agent Enrollment & Explicit Approval flows → `11.6` macOS/Windows signing, notarization, E2E testing & release hardening.
+1. **Phase 11.1 — Desktop architecture & skill/repository research (complete, `ceba8c0`):** [Phase 11.1 report](architecture/2026-12-23-phase-11.1-desktop-architecture-and-skill-research.md) · [ADR-004](architecture/ADR-004-desktop-architecture.md) · [ADR-005](architecture/ADR-005-python-sidecar-and-ipc.md).
+2. **Phase 11.2 — Read-only stdio JSON-RPC & macOS bundled Python spike (complete, `ba23d30`):** Added `owlog/rpc.py`, `tests/test_rpc.py` (`11/11` passed), and verified isolated macOS `arm64` `python-build-standalone` `20261215` CPython `3.13.18` (`FTS5` + `fts5vocab`, `-I -B -u`, read-only bootstrapper). [Phase 11.2 validation & 11.3 plan](architecture/2026-12-23-phase-11.2-validation-and-phase-11.3-plan.md).
+3. **Phase 11.3 — Native Tauri v2 desktop foundation (complete, `bc38aea`):** Isolated `desktop/` workspace, Rust worker supervisor (`protocol.rs`, `worker.rs`, `process_control.rs`, `commands.rs`), minimal `core:default` capability, restrictive CSP, `6/6` Cargo tests, and verified native macOS `OwlogBrain.app` launch (0 listening ports, 0 orphan workers).
+4. **Phase 11.4 — Premium desktop UI/UX & official brand integration (complete):** Collapsible sidebar (`Projects`, `Memory`, `Checkpoints`, `Agents`, `Discover`, `Settings`), strictly read-only RPC integration (`projects.list`, `memory.list`, `checkpoint.list`, `discover.offline`), Light/Dark/System themes, English/Turkish localization, owner-approved OwlogBrain owl-brain logo (`desktop/src/assets/brand/owlogbrain-original.png`) & `.icns`/`.ico`/PNG desktop icons, Vitest + `axe-core` WCAG tests (`2/2`), and native macOS screenshot verification.
+5. **Upcoming Phase 11 sequence:** `11.4.1` First-class Google Antigravity & Gemini CLI host integration → `11.5` Write workflows, native folder picker & two-phase Rust approval nonces → `11.6` macOS/Windows signing, notarization, Windows `x64` runtime validation & dual-OS clean-machine QA.
 
 ## Later — More agent adapters
 
@@ -226,4 +216,4 @@ Windsurf, Gemini CLI, OpenCode, Copilot, and Cursor, each after that CLI is actu
 
 ## Next action
 
-Proceed with **Phase 11.2 — Python Desktop RPC Integration & Bundled Runtime Feasibility Spike** (read-only JSON-RPC 2.0 over framed anonymous pipes, focused tests, and `python-build-standalone` artifact provenance proposal prior to any binary download), then stop for owner review before Phase 11.3.
+Proceed with **Phase 11.4.1 — Google Antigravity and Gemini CLI Integration** (official capability research, local host verification, managed instructions, shared skill safety, read-only MCP inspection, verified hooks where supported, and Desktop Agents view updates) before Phase 11.5 write workflows.

@@ -29,11 +29,13 @@ if sys.version_info < MIN_PYTHON:
     )
     raise SystemExit(2)
 
-from owlog import __version__, checkpoint, resume
+from owlog import __version__, checkpoint, resume, stub as instruction, unified
 from owlog.agents import format_status as format_agents_status
+from owlog.audit import confirmed_ids
 from owlog.errors import Exit, OwlogError
-from owlog.identity import load_bound_project, resolve_home_for_project
+from owlog.identity import list_registrations, load_bound_project, resolve_home_for_project
 from owlog.index import assert_fts5
+from owlog.paths import global_memory, project_memory
 from owlog.platform_compat import is_link_or_reparse
 from owlog.search import recall as run_recall
 from owlog.security import (
@@ -45,6 +47,7 @@ from owlog.security import (
     resolve_home,
 )
 from owlog.status import render as render_status
+from owlog.store import read_memory
 
 PROTOCOL_VERSION = "1.0"
 SUPPORTED_PROTOCOLS: tuple[str, ...] = ("1.0",)
@@ -104,11 +107,15 @@ _ALLOWED_METHODS: tuple[str, ...] = (
     "system.capabilities",
     "system.health",
     "system.shutdown",
+    "projects.list",
     "project.status",
     "agents.status",
+    "memory.list",
     "memory.recall",
+    "checkpoint.list",
     "checkpoint.latest",
     "checkpoint.resume",
+    "discover.offline",
 )
 
 _RPC_TOP_KEYS = frozenset({"jsonrpc", "id", "method", "params"})
@@ -441,11 +448,15 @@ class RpcServer:
             "system.capabilities": self._system_capabilities,
             "system.health": self._system_health,
             "system.shutdown": self._system_shutdown,
+            "projects.list": self._projects_list,
             "project.status": self._project_status,
             "agents.status": self._agents_status,
+            "memory.list": self._memory_list,
             "memory.recall": self._memory_recall,
+            "checkpoint.list": self._checkpoint_list,
             "checkpoint.latest": self._checkpoint_latest,
             "checkpoint.resume": self._checkpoint_resume,
+            "discover.offline": self._discover_offline,
         }
 
     def handle_message(self, raw_bytes: bytes) -> dict[str, Any] | None:
@@ -620,6 +631,98 @@ class RpcServer:
         self.shutdown_requested = True
         return {"status": "shutting_down"}
 
+    def _projects_list(self, params: dict[str, Any]) -> dict[str, Any]:
+        _check_allowed_params(params, frozenset({"home"}))
+        home, home_source = _resolve_read_home(_opt_str(params, "home"), None)
+        if not home.exists():
+            return {
+                "home": str(home),
+                "home_source": home_source,
+                "home_exists": False,
+                "projects": [],
+                "writes": False,
+            }
+        audited = confirmed_ids(home)
+        items: list[dict[str, Any]] = []
+        for reg in list_registrations(home):
+            primary_str = reg.paths[0] if reg.paths else ""
+            primary = Path(primary_str) if primary_str else None
+            exists = bool(primary and primary.is_dir() and not is_link_or_reparse(primary))
+            name = primary.name if primary and primary.name else reg.project_id
+            scan = read_memory(project_memory(home, reg.project_id), "project", audited, home=home)
+
+            cp_status = "absent"
+            cp_phase = ""
+            cp_task = ""
+            cp_updated = ""
+            agents_md = "not rendered"
+            claude_md = "not rendered"
+            integration = "not-applied"
+            if exists and primary is not None:
+                try:
+                    latest_cp = checkpoint.latest(home, primary)
+                    cp_status = str(latest_cp.get("status", "absent"))
+                    if cp_status in {"current", "stale"}:
+                        cp_phase = str(latest_cp.get("phase", ""))
+                        cp_task = str(latest_cp.get("current_task", ""))
+                        cp_updated = str(latest_cp.get("created_at", ""))
+                except OwlogError:
+                    cp_status = "unavailable"
+                try:
+                    agents_md = instruction.inspect(primary / "AGENTS.md")
+                    claude_md = instruction.inspect(primary / "CLAUDE.md")
+                    states = (agents_md, claude_md)
+                    if any(
+                        s in {"conflict", "over-budget", "symlink", "missing markers"}
+                        or (s.isdigit() and int(s) > 1600)
+                        for s in states
+                    ):
+                        integration = "attention"
+                    elif any(s.isdigit() and int(s) <= 1600 for s in states):
+                        integration = "applied"
+                    else:
+                        integration = "not-applied"
+                except OwlogError:
+                    integration = "unavailable"
+
+            items.append(
+                {
+                    "project_id": reg.project_id,
+                    "name": name,
+                    "primary_path": primary_str,
+                    "paths": list(reg.paths),
+                    "origin": reg.origin,
+                    "created": reg.created,
+                    "exists": exists,
+                    "confirmed_memories": len(scan.active),
+                    "observed_memories": len(scan.observed),
+                    "checkpoint_status": cp_status,
+                    "checkpoint_phase": cp_phase,
+                    "checkpoint_task": cp_task,
+                    "checkpoint_updated": cp_updated,
+                    "agents_md": agents_md,
+                    "claude_md": claude_md,
+                    "integration": integration,
+                }
+            )
+        items.sort(
+            key=lambda p: (
+                bool(p["exists"]),
+                (p["confirmed_memories"] + p["observed_memories"]) > 0,
+                p["checkpoint_updated"] or "",
+                p["created"] or "",
+                p["name"].casefold(),
+            ),
+            reverse=True,
+        )
+        return {
+            "home": str(home),
+            "home_source": home_source,
+            "home_exists": True,
+            "projects": items,
+            "writes": False,
+        }
+
     def _project_status(self, params: dict[str, Any]) -> dict[str, Any]:
         _check_allowed_params(params, frozenset({"project_path", "home"}))
         project = _resolve_project_dir(_opt_str(params, "project_path"))
@@ -662,6 +765,82 @@ class RpcServer:
             "fields": fields,
             "text": text,
             "executed": False,
+            "writes": False,
+        }
+
+    def _memory_list(self, params: dict[str, Any]) -> dict[str, Any]:
+        _check_allowed_params(
+            params,
+            frozenset({"project_path", "home", "include_global", "include_observed", "limit"}),
+        )
+        raw_project = _opt_str(params, "project_path")
+        include_global = _opt_bool(params, "include_global", default=False)
+        include_observed = _opt_bool(params, "include_observed", default=True)
+        limit = _opt_int(params, "limit", default=50, minimum=1, maximum=200)
+        assert limit is not None
+
+        project = _resolve_project_dir(raw_project) if raw_project is not None else None
+        home, home_source = _resolve_read_home(_opt_str(params, "home"), project)
+        if not home.exists():
+            return {
+                "home": str(home),
+                "home_source": home_source,
+                "project_id": None,
+                "records": [],
+                "counts": {"confirmed": 0, "observed": 0, "global": 0, "superseded": 0},
+                "writes": False,
+            }
+
+        audited = confirmed_ids(home)
+        project_id: str | None = None
+        collected = []
+        counts = {"confirmed": 0, "observed": 0, "global": 0, "superseded": 0}
+
+        if project is not None:
+            registration = load_bound_project(home, project)
+            if registration is None:
+                raise OwlogError(Exit.UNREGISTERED, "This directory is not a registered project.")
+            project_id = registration.project_id
+            pscan = read_memory(project_memory(home, project_id), "project", audited, home=home)
+            counts["confirmed"] = len(pscan.active)
+            counts["observed"] = len(pscan.observed)
+            counts["superseded"] += len(pscan.superseded)
+            collected.extend(pscan.active)
+            if include_observed:
+                collected.extend(pscan.observed)
+
+        if include_global or project is None:
+            gscan = read_memory(global_memory(home), "global", audited, home=home)
+            counts["global"] = len(gscan.active) + (len(gscan.observed) if include_observed else 0)
+            counts["superseded"] += len(gscan.superseded)
+            collected.extend(gscan.active)
+            if include_observed:
+                collected.extend(gscan.observed)
+
+        collected.sort(key=lambda rec: (rec.updated, rec.created, rec.id), reverse=True)
+        records = [
+            {
+                "id": rec.id,
+                "type": rec.type,
+                "scope": rec.scope,
+                "title": rec.title,
+                "created": rec.created,
+                "updated": rec.updated,
+                "source": rec.source,
+                "trust": rec.trust,
+                "tags": list(rec.tags),
+                "files": list(rec.files),
+                "body": rec.body,
+                "untrusted": True,
+            }
+            for rec in collected[:limit]
+        ]
+        return {
+            "home": str(home),
+            "home_source": home_source,
+            "project_id": project_id,
+            "records": records,
+            "counts": counts,
             "writes": False,
         }
 
@@ -749,6 +928,22 @@ class RpcServer:
             "writes": False,
         }
 
+    def _checkpoint_list(self, params: dict[str, Any]) -> dict[str, Any]:
+        _check_allowed_params(params, frozenset({"project_path", "home"}))
+        project = _resolve_project_dir(_req_str(params, "project_path"))
+        assert project is not None
+        home, home_source = _resolve_read_home(_opt_str(params, "home"), project)
+        hist = checkpoint.history(home, project)
+        latest_cp = checkpoint.latest(home, project)
+        return {
+            "home": str(home),
+            "home_source": home_source,
+            "project_path": str(project),
+            "history": hist,
+            "latest": latest_cp,
+            "writes": False,
+        }
+
     def _checkpoint_latest(self, params: dict[str, Any]) -> dict[str, Any]:
         _check_allowed_params(params, frozenset({"project_path", "home", "budget_chars"}))
         project = _resolve_project_dir(_req_str(params, "project_path"))
@@ -803,6 +998,47 @@ class RpcServer:
             "home_source": home_source,
             "project_path": str(project),
             "resume": report,
+            "text": rendered,
+            "writes": False,
+        }
+
+    def _discover_offline(self, params: dict[str, Any]) -> dict[str, Any]:
+        _check_allowed_params(
+            params,
+            frozenset({"project_path", "home", "task", "categories", "profile"}),
+        )
+        project = _resolve_project_dir(_req_str(params, "project_path"))
+        assert project is not None
+        home, home_source = _resolve_read_home(_opt_str(params, "home"), project)
+        task = _req_str(params, "task", max_len=2000)
+        profile = _opt_str(params, "profile", max_len=32) or "quick"
+        if profile not in unified.PROFILES:
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'profile' must be quick, standard, or deep.")
+
+        raw_cats = params.get("categories")
+        categories: tuple[str, ...] = ()
+        if raw_cats is not None:
+            if not isinstance(raw_cats, list) or not all(isinstance(c, str) for c in raw_cats):
+                raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'categories' must be an array of strings.")
+            if any(c not in unified.CATEGORIES for c in raw_cats):
+                raise _RpcError(ERR_INVALID_PARAMS, "Categories must be skills, mcp, or repos.")
+            categories = tuple(dict.fromkeys(raw_cats))
+
+        report = unified.analyze(
+            home,
+            project,
+            task=task,
+            online=False,
+            categories=categories,
+            profile=profile,
+        )
+        rendered = unified.render(report)
+        return {
+            "home": str(home),
+            "home_source": home_source,
+            "project_path": str(project),
+            "online": False,
+            "report": report,
             "text": rendered,
             "writes": False,
         }

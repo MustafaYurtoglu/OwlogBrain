@@ -37,6 +37,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_desktop_snapshot,
             commands::restart_engine,
+            commands::list_projects,
+            commands::get_project_agents,
+            commands::list_memories,
+            commands::recall_memories,
+            commands::get_checkpoints,
+            commands::run_offline_discovery,
+            commands::get_launch_preview_options,
         ])
         .build(tauri::generate_context!())
         .expect("error while building OwlogBrain desktop shell");

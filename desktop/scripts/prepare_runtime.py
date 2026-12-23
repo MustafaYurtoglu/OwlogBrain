@@ -265,13 +265,14 @@ def main() -> int:
     )
     worker_dest.write_text(BOOTSTRAPPER_SOURCE, encoding="utf-8")
 
-    # Keep staged owlog package and bootstrapper read-only on POSIX
+    # Keep staged owlog package and bootstrapper owner-writable for Tauri rebuilds;
+    # runtime execution uses `python -I -B` so no bytecode is ever written into resources.
     if sys.platform != "win32":
         for root, dirs, files in os.walk(owlog_dest, topdown=False):
             for fname in files:
-                os.chmod(Path(root) / fname, 0o444)
-            os.chmod(root, 0o555)
-        os.chmod(worker_dest, 0o444)
+                os.chmod(Path(root) / fname, 0o644)
+            os.chmod(root, 0o755)
+        os.chmod(worker_dest, 0o644)
 
     python_bin = resources_dir / str(spec["python_relpath"])
     probe_info = _verify_staged_runtime(python_bin, resources_dir)

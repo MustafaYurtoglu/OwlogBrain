@@ -1,15 +1,36 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Button, ToggleButton, ToggleButtonGroup } from "react-aria-components";
-import type { DesktopSnapshot, DetectedAgent, ThemePreference, WorkerError } from "./types";
+import { FolderGit2, RefreshCw } from "lucide-react";
+import { Button } from "react-aria-components";
+import { Sidebar } from "./components/Sidebar";
+import { StatusBadge } from "./components/StatusBadge";
+import { translate, type TranslationKey } from "./i18n";
+import type {
+  DesktopSnapshot,
+  LaunchPreviewOptions,
+  Locale,
+  NavView,
+  ProjectSummary,
+  ProjectsListResult,
+  ThemePreference,
+  WorkerError,
+} from "./types";
+import { AgentsView } from "./views/AgentsView";
+import { CheckpointsView } from "./views/CheckpointsView";
+import { DiscoverView } from "./views/DiscoverView";
+import { MemoryView } from "./views/MemoryView";
+import { ProjectsView } from "./views/ProjectsView";
+import { SettingsView } from "./views/SettingsView";
 
-type LoadState = "loading" | "ready" | "error";
+type EngineState = "loading" | "ready" | "error";
 
-const THEME_STORAGE_KEY = "owlogbrain.theme";
+const THEME_KEY = "owlogbrain.theme";
+const LOCALE_KEY = "owlogbrain.locale";
+const SIDEBAR_KEY = "owlogbrain.sidebar.collapsed";
 
 function resolveTheme(pref: ThemePreference): "light" | "dark" {
   if (pref !== "system") return pref;
-  if (typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+  if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
     return "dark";
   }
   return "light";
@@ -31,358 +52,281 @@ function normalizeError(err: unknown): WorkerError {
   return {
     code: "TAURI_INVOKE_ERROR",
     message: typeof err === "string" ? err : "Unable to reach the OwlogBrain desktop backend.",
-    actionable_hint: "Launch OwlogBrain via the native desktop app rather than an external browser.",
+    actionable_hint: "Launch OwlogBrain via the native desktop app.",
     diagnostics: [],
   };
 }
 
-function agentBadge(agent: DetectedAgent): { label: string; tone: "ok" | "warn" | "muted" } {
-  if (agent.detected && agent.support === "supported") {
-    return { label: "Ready", tone: "ok" };
-  }
-  if (agent.detected) {
-    return { label: "Detected · Manual Handoff", tone: "warn" };
-  }
-  return { label: "Not Found", tone: "muted" };
-}
-
 export function App() {
-  const [themePref, setThemePref] = useState<ThemePreference>(() => {
-    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-    return saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
+  const [activeView, setActiveView] = useState<NavView>("projects");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(SIDEBAR_KEY) === "1";
+    } catch {
+      return false;
+    }
   });
-  const [loadState, setLoadState] = useState<LoadState>("loading");
+  const [themePref, setThemePref] = useState<ThemePreference>(() => {
+    try {
+      const saved = window.localStorage.getItem(THEME_KEY);
+      return saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
+    } catch {
+      return "system";
+    }
+  });
+  const [locale, setLocale] = useState<Locale>(() => {
+    try {
+      const saved = window.localStorage.getItem(LOCALE_KEY);
+      return saved === "tr" ? "tr" : "en";
+    } catch {
+      return "en";
+    }
+  });
+
+  const [engineState, setEngineState] = useState<EngineState>("loading");
   const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null);
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [error, setError] = useState<WorkerError | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const t = useCallback((k: TranslationKey) => translate(locale, k), [locale]);
+
   useEffect(() => {
-    const apply = () => {
+    const applyTheme = () => {
       document.documentElement.dataset.theme = resolveTheme(themePref);
     };
-    apply();
-    window.localStorage.setItem(THEME_STORAGE_KEY, themePref);
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    applyTheme();
+    try {
+      window.localStorage.setItem(THEME_KEY, themePref);
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!media) return;
     const listener = () => {
-      if (themePref === "system") apply();
+      if (themePref === "system") applyTheme();
     };
     media.addEventListener("change", listener);
     return () => media.removeEventListener("change", listener);
   }, [themePref]);
 
-  const fetchSnapshot = useCallback(async (command: "get_desktop_snapshot" | "restart_engine") => {
+  useEffect(() => {
+    document.documentElement.lang = locale;
+    try {
+      window.localStorage.setItem(LOCALE_KEY, locale);
+    } catch {
+      // Ignore
+    }
+  }, [locale]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_KEY, sidebarCollapsed ? "1" : "0");
+    } catch {
+      // Ignore
+    }
+  }, [sidebarCollapsed]);
+
+  const loadCoreData = useCallback(async (restart = false) => {
     setBusy(true);
-    setLoadState((prev) => (prev === "ready" ? "ready" : "loading"));
     setError(null);
     try {
-      const data = await invoke<DesktopSnapshot>(command);
-      setSnapshot(data);
-      setLoadState("ready");
+      const [snap, projList] = await Promise.all([
+        invoke<DesktopSnapshot>(restart ? "restart_engine" : "get_desktop_snapshot"),
+        invoke<ProjectsListResult>("list_projects"),
+      ]);
+      setSnapshot(snap);
+      setProjects(projList.projects);
+      setActiveProjectId((prev) =>
+        prev && projList.projects.some((p) => p.project_id === prev)
+          ? prev
+          : projList.projects[0]?.project_id ?? null
+      );
+      setEngineState("ready");
     } catch (err) {
       setError(normalizeError(err));
-      setLoadState("error");
+      setEngineState("error");
     } finally {
       setBusy(false);
     }
   }, []);
 
   useEffect(() => {
-    void fetchSnapshot("get_desktop_snapshot");
-  }, [fetchSnapshot]);
+    void invoke<LaunchPreviewOptions>("get_launch_preview_options")
+      .then((opts) => {
+        if (opts?.view) setActiveView(opts.view);
+        if (opts?.theme) setThemePref(opts.theme);
+        if (opts?.lang) setLocale(opts.lang);
+      })
+      .catch(() => {
+        // Optional launch preview helper not available outside native Tauri shell
+      });
+    void loadCoreData(false);
+  }, [loadCoreData]);
 
-  const detectedAgents = useMemo(
-    () => (snapshot ? snapshot.agents.filter((a) => a.detected) : []),
-    [snapshot]
-  );
-  const absentAgents = useMemo(
-    () => (snapshot ? snapshot.agents.filter((a) => !a.detected) : []),
-    [snapshot]
+  // Keyboard navigation shortcuts: Cmd/Ctrl + 1..6 and Cmd/Ctrl + B
+  useEffect(() => {
+    const order: NavView[] = ["projects", "memory", "checkpoints", "agents", "discover", "settings"];
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      if (e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setSidebarCollapsed((v) => !v);
+        return;
+      }
+      const digit = Number(e.key);
+      if (digit >= 1 && digit <= order.length) {
+        e.preventDefault();
+        setActiveView(order[digit - 1]);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const activeProject = useMemo(
+    () => projects.find((p) => p.project_id === activeProjectId) ?? null,
+    [projects, activeProjectId]
   );
 
-  const statusTone =
-    loadState === "ready"
-      ? { bg: "var(--ok-bg)", fg: "var(--ok-fg)", border: "var(--ok-border)", label: "Connected" }
-      : loadState === "error"
-      ? { bg: "var(--err-bg)", fg: "var(--err-fg)", border: "var(--err-border)", label: "Unavailable" }
-      : { bg: "var(--warn-bg)", fg: "var(--warn-fg)", border: "var(--warn-border)", label: "Connecting" };
+  const showProjectContext = activeView !== "projects" && activeView !== "settings";
 
   return (
-    <div className="min-h-full flex flex-col" style={{ backgroundColor: "var(--bg)", color: "var(--text)" }}>
-      <header
-        className="flex flex-wrap items-center justify-between gap-4 px-6 py-4 border-b"
-        style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
-      >
-        <div className="flex items-center gap-3">
-          <div
-            aria-hidden="true"
-            className="w-8 h-8 rounded-lg flex items-center justify-center font-semibold text-sm"
-            style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
-          >
-            OB
-          </div>
-          <div>
-            <h1 className="text-base font-semibold leading-tight tracking-tight">OwlogBrain</h1>
-            <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-              Local-first memory engine · Phase 11.3 Foundation
-            </p>
-          </div>
-          <span
-            role="status"
-            aria-live="polite"
-            className="ml-2 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium border"
-            style={{
-              backgroundColor: statusTone.bg,
-              color: statusTone.fg,
-              borderColor: statusTone.border,
-            }}
-          >
-            <span
-              className="w-1.5 h-1.5 rounded-full"
-              style={{ backgroundColor: statusTone.fg }}
-            />
-            {statusTone.label}
-          </span>
-        </div>
+    <div className="h-full flex overflow-hidden" style={{ backgroundColor: "var(--bg)", color: "var(--text)" }}>
+      <Sidebar
+        activeView={activeView}
+        onSelectView={setActiveView}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
+        engineState={engineState}
+        locale={locale}
+      />
 
-        <div className="flex items-center gap-3">
-          <ToggleButtonGroup
-            aria-label="Theme preference"
-            selectionMode="single"
-            disallowEmptySelection
-            selectedKeys={[themePref]}
-            onSelectionChange={(keys) => {
-              const selected = Array.from(keys)[0];
-              if (selected === "system" || selected === "light" || selected === "dark") {
-                setThemePref(selected);
-              }
-            }}
-            className="inline-flex rounded-lg p-0.5 border"
-            style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border)" }}
-          >
-            {(["system", "light", "dark"] as const).map((mode) => (
-              <ToggleButton
-                key={mode}
-                id={mode}
-                className="focus-ring px-2.5 py-1 text-xs font-medium rounded-md capitalize cursor-pointer transition-colors"
-                style={({ isSelected }) => ({
-                  backgroundColor: isSelected ? "var(--surface)" : "transparent",
-                  color: isSelected ? "var(--text)" : "var(--text-muted)",
-                })}
-              >
-                {mode}
-              </ToggleButton>
-            ))}
-          </ToggleButtonGroup>
-
-          <Button
-            isDisabled={busy}
-            onPress={() => void fetchSnapshot("get_desktop_snapshot")}
-            className="focus-ring px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer disabled:opacity-50"
-            style={{
-              backgroundColor: "var(--surface)",
-              borderColor: "var(--border)",
-              color: "var(--text)",
-            }}
-          >
-            Refresh
-          </Button>
-
-          <Button
-            isDisabled={busy}
-            onPress={() => void fetchSnapshot("restart_engine")}
-            className="focus-ring px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer disabled:opacity-50"
-            style={{
-              backgroundColor: "var(--accent)",
-              color: "var(--accent-fg)",
-            }}
-          >
-            Restart Engine
-          </Button>
-        </div>
-      </header>
-
-      <main className="flex-1 w-full max-w-5xl mx-auto px-6 py-6 space-y-6">
-        {loadState === "loading" && !snapshot && (
-          <section
-            aria-busy="true"
-            className="rounded-xl border p-6 text-sm"
-            style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", color: "var(--text-muted)" }}
-          >
-            Starting isolated bundled Python worker and negotiating JSON-RPC 2.0 protocol…
-          </section>
-        )}
-
-        {loadState === "error" && error && (
-          <section
-            role="alert"
-            className="rounded-xl border p-5 space-y-3"
-            style={{
-              backgroundColor: "var(--err-bg)",
-              borderColor: "var(--err-border)",
-              color: "var(--err-fg)",
-            }}
-          >
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2 className="text-sm font-semibold">Engine Startup Error ({error.code})</h2>
-                <p className="text-sm mt-1">{error.message}</p>
-                <p className="text-xs mt-2 opacity-90">{error.actionable_hint}</p>
-              </div>
+      <div className="flex-1 min-w-0 flex flex-col h-full">
+        <header
+          className="h-14 shrink-0 px-6 border-b flex items-center justify-between gap-4"
+          style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            {showProjectContext ? (
               <Button
-                isDisabled={busy}
-                onPress={() => void fetchSnapshot("restart_engine")}
-                className="focus-ring shrink-0 px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer"
-                style={{ backgroundColor: "var(--surface)", color: "var(--text)", borderColor: "var(--border)" }}
+                onPress={() => setActiveView("projects")}
+                className="focus-ring inline-flex items-center gap-2 px-2.5 py-1 rounded-md border text-xs cursor-pointer interactive-row max-w-xs"
+                style={{
+                  backgroundColor: "var(--surface-subtle)",
+                  borderColor: "var(--border)",
+                  color: "var(--text)",
+                }}
               >
-                Retry
+                <FolderGit2 className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--accent)" }} aria-hidden="true" />
+                <span className="truncate font-medium">
+                  {activeProject ? activeProject.name : t("project.noneSelected")}
+                </span>
               </Button>
-            </div>
-            {error.diagnostics.length > 0 && (
-              <details className="text-xs pt-2 border-t" style={{ borderColor: "var(--err-border)" }}>
-                <summary className="cursor-pointer font-medium">Sanitized diagnostics</summary>
-                <pre className="mt-2 whitespace-pre-wrap font-mono text-[11px] opacity-90">
-                  {error.diagnostics.join("\n")}
-                </pre>
-              </details>
+            ) : (
+              <span className="text-xs font-medium" style={{ color: "var(--text-muted)" }}>
+                {activeProject ? `${t("project.active")}: ${activeProject.name}` : "OwlogBrain"}
+              </span>
             )}
-          </section>
-        )}
-
-        {snapshot && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <section
-              aria-labelledby="engine-heading"
-              className="rounded-xl border p-5 space-y-4"
-              style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
-            >
-              <div className="flex items-center justify-between">
-                <h2 id="engine-heading" className="text-sm font-semibold">
-                  Engine &amp; Platform
-                </h2>
-                <span className="text-xs font-mono" style={{ color: "var(--text-muted)" }}>
-                  v{snapshot.engine_version}
-                </span>
-              </div>
-
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-xs">
-                <div>
-                  <dt style={{ color: "var(--text-muted)" }}>Engine Status</dt>
-                  <dd className="mt-0.5 font-medium capitalize">{snapshot.status} ({snapshot.mode})</dd>
-                </div>
-                <div>
-                  <dt style={{ color: "var(--text-muted)" }}>RPC Protocol</dt>
-                  <dd className="mt-0.5 font-mono">JSON-RPC 2.0 · v{snapshot.protocol_version}</dd>
-                </div>
-                <div>
-                  <dt style={{ color: "var(--text-muted)" }}>Bundled Python</dt>
-                  <dd className="mt-0.5 font-mono">{snapshot.python_version}</dd>
-                </div>
-                <div>
-                  <dt style={{ color: "var(--text-muted)" }}>SQLite Engine</dt>
-                  <dd className="mt-0.5 font-mono">
-                    {snapshot.sqlite_version} · {snapshot.fts5 && snapshot.fts5vocab ? "FTS5 + vocab" : "Missing FTS5"}
-                  </dd>
-                </div>
-                <div>
-                  <dt style={{ color: "var(--text-muted)" }}>Platform</dt>
-                  <dd className="mt-0.5 font-mono">{snapshot.os_platform} / {snapshot.arch}</dd>
-                </div>
-                <div>
-                  <dt style={{ color: "var(--text-muted)" }}>Runtime Source</dt>
-                  <dd className="mt-0.5 font-mono">{snapshot.runtime_source}</dd>
-                </div>
-                <div>
-                  <dt style={{ color: "var(--text-muted)" }}>Network Ports</dt>
-                  <dd className="mt-0.5 font-medium">
-                    {snapshot.listening_network_ports ? "Active" : "None (anonymous pipes)"}
-                  </dd>
-                </div>
-                <div>
-                  <dt style={{ color: "var(--text-muted)" }}>Privacy &amp; Writes</dt>
-                  <dd className="mt-0.5 font-medium">
-                    {snapshot.offline_only ? "Offline" : "Online"} · {snapshot.telemetry ? "Telemetry" : "No telemetry"} ·{" "}
-                    {snapshot.writes_enabled ? "Write-capable" : "Read-only"}
-                  </dd>
-                </div>
-              </dl>
-            </section>
-
-            <section
-              aria-labelledby="agents-heading"
-              className="rounded-xl border p-5 space-y-4"
-              style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)" }}
-            >
-              <div className="flex items-center justify-between">
-                <h2 id="agents-heading" className="text-sm font-semibold">
-                  Detected Local AI Agents
-                </h2>
-                <span className="text-xs" style={{ color: "var(--text-muted)" }}>
-                  {detectedAgents.length} found · non-executing
-                </span>
-              </div>
-
-              {detectedAgents.length === 0 ? (
-                <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-                  No local coding agents were detected on PATH or standard application directories.
-                </p>
-              ) : (
-                <ul className="divide-y" style={{ borderColor: "var(--border)" }}>
-                  {detectedAgents.map((agent) => {
-                    const badge = agentBadge(agent);
-                    const toneStyle =
-                      badge.tone === "ok"
-                        ? { backgroundColor: "var(--ok-bg)", color: "var(--ok-fg)", borderColor: "var(--ok-border)" }
-                        : { backgroundColor: "var(--warn-bg)", color: "var(--warn-fg)", borderColor: "var(--warn-border)" };
-                    return (
-                      <li
-                        key={agent.id}
-                        className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
-                        style={{ borderColor: "var(--border)" }}
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-medium">{agent.id}</div>
-                          <div className="text-[11px] font-mono truncate" style={{ color: "var(--text-muted)" }}>
-                            {agent.binary ?? agent.app ?? "present"}
-                            {agent.reads !== "none" ? ` · reads ${agent.reads}` : ""}
-                          </div>
-                        </div>
-                        <span
-                          className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium border"
-                          style={toneStyle}
-                        >
-                          {badge.label}
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-
-              {absentAgents.length > 0 && (
-                <details className="text-xs pt-2 border-t" style={{ borderColor: "var(--border)" }}>
-                  <summary
-                    className="focus-ring cursor-pointer font-medium rounded"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    Not detected ({absentAgents.length})
-                  </summary>
-                  <p className="mt-2 text-[11px] font-mono" style={{ color: "var(--text-muted)" }}>
-                    {absentAgents.map((a) => a.id).join(", ")}
-                  </p>
-                </details>
-              )}
-            </section>
           </div>
-        )}
-      </main>
 
-      <footer
-        className="px-6 py-3 border-t text-[11px] flex flex-wrap items-center justify-between gap-2"
-        style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", color: "var(--text-muted)" }}
-      >
-        <span>OwlogBrain Desktop · Read-only Phase 11.3 foundation</span>
-        <span>Zero listening ports · Zero telemetry · Local-first bundled Python engine</span>
-      </footer>
+          <div className="flex items-center gap-2.5">
+            <StatusBadge tone="neutral">{t("engine.readonlyTag")}</StatusBadge>
+            <Button
+              aria-label={t("engine.refresh")}
+              isDisabled={busy}
+              onPress={() => void loadCoreData(false)}
+              className="focus-ring p-1.5 rounded-md border cursor-pointer interactive-row disabled:opacity-50"
+              style={{
+                backgroundColor: "var(--surface)",
+                borderColor: "var(--border)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${busy ? "animate-spin" : ""}`} aria-hidden="true" />
+            </Button>
+          </div>
+        </header>
+
+        <main className="flex-1 overflow-y-auto px-6 py-6">
+          {engineState === "error" && error && (
+            <section
+              role="alert"
+              className="max-w-4xl mx-auto mb-6 rounded-xl border p-5 space-y-2.5"
+              style={{
+                backgroundColor: "var(--err-bg)",
+                borderColor: "var(--err-border)",
+                color: "var(--err-fg)",
+              }}
+            >
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h2 className="text-sm font-semibold">
+                    {t("engine.error")} ({error.code})
+                  </h2>
+                  <p className="text-xs mt-1">{error.message}</p>
+                  <p className="text-xs mt-1 opacity-90">{error.actionable_hint}</p>
+                </div>
+                <Button
+                  isDisabled={busy}
+                  onPress={() => void loadCoreData(true)}
+                  className="focus-ring shrink-0 px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--surface)",
+                    color: "var(--text)",
+                    borderColor: "var(--border)",
+                  }}
+                >
+                  {t("engine.retry")}
+                </Button>
+              </div>
+            </section>
+          )}
+
+          {activeView === "projects" && (
+            <ProjectsView
+              projects={projects}
+              activeProjectId={activeProjectId}
+              onSelectProject={(project) => setActiveProjectId(project.project_id)}
+              loading={engineState === "loading"}
+              locale={locale}
+            />
+          )}
+
+          {activeView === "memory" && (
+            <MemoryView activeProject={activeProject} locale={locale} />
+          )}
+
+          {activeView === "checkpoints" && (
+            <CheckpointsView activeProject={activeProject} locale={locale} />
+          )}
+
+          {activeView === "agents" && (
+            <AgentsView
+              activeProject={activeProject}
+              fallbackAgents={snapshot?.agents ?? []}
+              locale={locale}
+            />
+          )}
+
+          {activeView === "discover" && (
+            <DiscoverView activeProject={activeProject} locale={locale} />
+          )}
+
+          {activeView === "settings" && (
+            <SettingsView
+              themePref={themePref}
+              onChangeTheme={setThemePref}
+              locale={locale}
+              onChangeLocale={setLocale}
+              snapshot={snapshot}
+              busy={busy}
+              onRestartEngine={() => void loadCoreData(true)}
+            />
+          )}
+        </main>
+      </div>
     </div>
   );
 }

@@ -661,17 +661,22 @@ class RpcEndToEndIntegrationTests(unittest.TestCase):
         server = rpc.RpcServer()
         calls = (
             ("system.health", {"home": str(self.home)}),
+            ("projects.list", {"home": str(self.home)}),
             ("project.status", {"project_path": str(self.proj_a), "home": str(self.home)}),
             ("agents.status", {"project_path": str(self.proj_a), "home": str(self.home)}),
+            ("memory.list", {"project_path": str(self.proj_a), "home": str(self.home), "include_observed": True}),
             ("memory.recall", {"project_path": str(self.proj_a), "home": str(self.home), "query": "Alpha framing"}),
+            ("checkpoint.list", {"project_path": str(self.proj_a), "home": str(self.home)}),
             ("checkpoint.latest", {"project_path": str(self.proj_a), "home": str(self.home)}),
             ("checkpoint.resume", {"project_path": str(self.proj_a), "home": str(self.home), "include_observed": True}),
+            ("discover.offline", {"project_path": str(self.proj_a), "home": str(self.home), "task": "Plan read-only view"}),
         )
         for idx, (method, params) in enumerate(calls, start=1):
             res = server.handle_message(
                 json.dumps({"jsonrpc": "2.0", "id": idx, "method": method, "params": params}).encode("utf-8")
             )
             assert res is not None and "result" in res, res
+            self.assertFalse(res["result"].get("writes", False))
 
         self.assertEqual(snapshot(self.home), before_home)
         self.assertEqual(snapshot(self.proj_a), before_proj)
