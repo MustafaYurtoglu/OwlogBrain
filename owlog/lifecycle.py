@@ -48,6 +48,7 @@ EVENTS = {
     "grok": ("SessionStart", "Stop", "StopCancelled", "PreCompact", "PostCompact", "SessionEnd"),
     "claude": ("SessionStart", "Stop", "PreCompact", "PostCompact", "SessionEnd"),
     "codex": ("SessionStart", "Stop", "PreCompact", "PostCompact", "SessionEnd", "Interrupt"),
+    "antigravity": ("SessionStart", "Stop"),
 }
 _GROK_NAMES = {
     "SessionStart": "session_start",
@@ -142,19 +143,49 @@ def event_from(agent: str, expected: str, payload: bytes, root: Path) -> Event |
             if not workspace.is_absolute() or workspace.resolve() != root:
                 return None
             identity = data.get("sessionId")
+            cwd = Path(data["cwd"])
+            if not cwd.is_absolute() or not cwd.resolve().is_relative_to(root):
+                return None
+            turn = data.get("turn_id", data.get("promptId", ""))
+        elif agent == "antigravity":
+            if data.get("hookEventName") != expected:
+                return None
+            ws_paths = data.get("workspacePaths")
+            cwd_raw = data.get("cwd")
+            matched_workspace = False
+            if isinstance(ws_paths, list):
+                for entry in ws_paths:
+                    if isinstance(entry, str):
+                        wp = Path(entry)
+                        if wp.is_absolute() and wp.resolve() == root:
+                            matched_workspace = True
+                            break
+            if cwd_raw is not None:
+                if not isinstance(cwd_raw, str):
+                    return None
+                cwd = Path(cwd_raw)
+                if not cwd.is_absolute() or not cwd.resolve().is_relative_to(root):
+                    return None
+                if ws_paths is not None and not matched_workspace:
+                    return None
+            elif not matched_workspace:
+                return None
+            identity = data.get("conversationId")
+            exec_num = data.get("executionNum")
+            turn = f"exec-{exec_num}" if (type(exec_num) is int and exec_num >= 0) else ""
         else:
             if data.get("hook_event_name") != expected:
                 return None
             identity = data.get("session_id")
-        cwd = Path(data["cwd"])
-        if not cwd.is_absolute() or not cwd.resolve().is_relative_to(root):
-            return None
+            cwd = Path(data["cwd"])
+            if not cwd.is_absolute() or not cwd.resolve().is_relative_to(root):
+                return None
+            turn = data.get("turn_id", data.get("promptId", ""))
         if not _safe_id(identity):
             return None
         name = _normalize(agent, expected, data)
         if name is None:
             return None
-        turn = data.get("turn_id", data.get("promptId", ""))
         source = data.get("source", "")
         return Event(
             name,
@@ -174,6 +205,11 @@ def _normalize(agent: str, expected: str, data: dict) -> str | None:
         if not isinstance(reason, str):
             return "ignored"
         return _GROK_STOP.get(reason, "ignored")
+    if agent == "antigravity" and expected == "Stop":
+        reason = data.get("terminationReason")
+        if reason == "USER_CANCELED":
+            return "interrupt"
+        return "task-complete"
     mapping = {
         "SessionStart": "session-start",
         "Stop": "task-complete",
@@ -243,6 +279,8 @@ def _missing(root: Path) -> str:
 def _inject(agent: str, text: str) -> dict:
     if agent == "grok":
         return {"systemMessage": text}
+    if agent == "antigravity":
+        return {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
     return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}
 
 
@@ -250,6 +288,8 @@ def _body(agent: str, native: str, payload: dict | None) -> str:
     if payload:
         return json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
     if agent == "codex" and native in {"Stop", "Interrupt", "PreCompact", "PostCompact", "SessionEnd", "SessionStart"}:
+        return "{}"
+    if agent == "antigravity" and native in {"SessionStart", "Stop"}:
         return "{}"
     return ""
 
@@ -293,7 +333,7 @@ def handle(home: Path, root: Path, agent: str, event: Event) -> dict:
                 text = _recovery(record, _staleness(root, record), root) if valid else _missing(root)
                 if agent == "grok":
                     output = _inject(agent, "Grok session-start cannot inject model context. " + _manual(root))
-                elif agent in {"claude", "codex"}:
+                elif agent in {"claude", "codex", "antigravity"}:
                     output = _inject(agent, text)
                 slot["recalled"] = marker
                 changed = True

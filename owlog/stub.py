@@ -1,4 +1,4 @@
-"""Managed AGENTS.md and CLAUDE.md regions. User text outside the markers is kept.
+"""Managed AGENTS.md, CLAUDE.md, and optional GEMINI.md regions. User text outside markers is kept.
 
 Project-side instruction writes operate under the project directory's permissions
 and require a trusted project directory; Owlog refuses pre-existing symlinks and
@@ -35,6 +35,15 @@ Milestone, handoff or pause? checkpoint save --id-only.
 {END}"""
 
 NAMES = ("AGENTS.md", "CLAUDE.md")
+ALL_NAMES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md")
+AGENT_FILES: dict[str, tuple[str, ...]] = {
+    "codex": ("AGENTS.md",),
+    "codex-desktop": ("AGENTS.md",),
+    "claude": ("CLAUDE.md",),
+    "grok": ("AGENTS.md", "CLAUDE.md"),
+    "antigravity": ("AGENTS.md",),
+    "gemini": ("GEMINI.md",),
+}
 _CREATED = (STUB + "\n").encode("utf-8")
 _BACKUP_REST = re.compile(r"\d{8}T\d{6}Z(?:-\d+)*(?:\.missing)?")
 
@@ -92,9 +101,47 @@ def over_budget(path: Path) -> bool:
     return status.isdigit() and int(status) > 1600
 
 
-def managed_plans(project: Path, *, merge: bool) -> list[tuple[str, str, bytes]]:
-    """Return (action, filename, new_bytes) for both instruction files. Writes nothing."""
-    return [_managed_plan(project / name, merge=merge) for name in NAMES]
+def shared_readers(filename: str) -> tuple[str, ...]:
+    """Return supported hosts that read ``filename``."""
+    return tuple(agent for agent, files in AGENT_FILES.items() if filename in files)
+
+
+def resolve_target_names(
+    agents: tuple[str, ...] | list[str] = (),
+    *,
+    include_gemini: bool = False,
+) -> tuple[str, ...]:
+    """Resolve deduplicated instruction filenames in canonical order.
+
+    Default enrollment covers AGENTS.md (Codex, Codex Desktop, Grok, Antigravity)
+    and CLAUDE.md (Claude, Grok). GEMINI.md is included only when explicitly
+    requested for Gemini CLI so Antigravity does not load duplicate copies by default.
+    """
+    if not agents:
+        return ALL_NAMES if include_gemini else NAMES
+    chosen: set[str] = set()
+    for agent in agents:
+        files = AGENT_FILES.get(agent)
+        if files is None:
+            raise OwlogError(
+                Exit.USAGE,
+                f"Unsupported instruction target agent: {agent}. Choose codex, codex-desktop, claude, grok, antigravity, or gemini.",
+            )
+        chosen.update(files)
+    if include_gemini:
+        chosen.add("GEMINI.md")
+    return tuple(name for name in ALL_NAMES if name in chosen)
+
+
+def managed_plans(
+    project: Path,
+    *,
+    merge: bool,
+    names: tuple[str, ...] | None = None,
+) -> list[tuple[str, str, bytes]]:
+    """Return (action, filename, new_bytes) for selected instruction files. Writes nothing."""
+    targets = NAMES if names is None else names
+    return [_managed_plan(project / name, merge=merge) for name in targets]
 
 
 def apply_exit(plans: list[tuple[str, str, bytes]], launcher: str) -> int:
@@ -108,10 +155,15 @@ def apply_exit(plans: list[tuple[str, str, bytes]], launcher: str) -> int:
     return Exit.OK
 
 
-def apply_managed(project: Path, *, merge: bool) -> list[tuple[str, str]]:
+def apply_managed(
+    project: Path,
+    *,
+    merge: bool,
+    names: tuple[str, ...] | None = None,
+) -> list[tuple[str, str]]:
     """Create, replace, or append the managed region. Refusals write nothing."""
     state = launcher_state()
-    plans = managed_plans(project, merge=merge)
+    plans = managed_plans(project, merge=merge, names=names)
     code = apply_exit(plans, state)
     if state != "ok":
         raise OwlogError(Exit.PATH, "Owlog launcher is missing or is not a regular executable.")
@@ -140,9 +192,14 @@ def apply_managed(project: Path, *, merge: bool) -> list[tuple[str, str]]:
     return results
 
 
-def remove_managed(project: Path) -> list[tuple[str, str]]:
-    """Strip the managed region. A symlink blocks both files."""
-    paths = [project / name for name in NAMES]
+def remove_managed(
+    project: Path,
+    *,
+    names: tuple[str, ...] | None = None,
+) -> list[tuple[str, str]]:
+    """Strip the managed region. A symlink blocks the selected files."""
+    targets = NAMES if names is None else names
+    paths = [project / name for name in targets]
     if any(is_link_or_reparse(path) for path in paths):
         raise OwlogError(Exit.PATH, "Refusing to edit a symlinked instruction file. Nothing was written.")
     results: list[tuple[str, str]] = []
@@ -151,9 +208,14 @@ def remove_managed(project: Path) -> list[tuple[str, str]]:
     return results
 
 
-def rollback_managed(project: Path) -> list[tuple[str, str]]:
-    """Restore the newest backup for each instruction file. Does not write a new backup."""
-    paths = [project / name for name in NAMES]
+def rollback_managed(
+    project: Path,
+    *,
+    names: tuple[str, ...] | None = None,
+) -> list[tuple[str, str]]:
+    """Restore the newest backup for each selected instruction file. Does not write a new backup."""
+    targets = NAMES if names is None else names
+    paths = [project / name for name in targets]
     if any(is_link_or_reparse(path) for path in paths):
         raise OwlogError(Exit.PATH, "Refusing to edit a symlinked instruction file. Nothing was written.")
     selected: list[tuple[Path, Path | None]] = []

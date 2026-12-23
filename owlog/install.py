@@ -62,6 +62,11 @@ DESTINATIONS = {
     "codex": ".agents/skills",
     "claude": ".claude/skills",
     "grok": ".grok/skills",
+    "antigravity": ".agents/skills",
+    "gemini": ".gemini/skills",
+}
+SHARED_DESTINATIONS: dict[str, tuple[str, ...]] = {
+    ".agents/skills": ("codex", "antigravity"),
 }
 MAX_FILES = 20
 MAX_FILE_BYTES = 65_536
@@ -213,7 +218,10 @@ def approve(home: Path, project: Path, *, digest: str, agent: str, decision: str
             "A preview, a recommendation, or yes is not a decision.",
         )
     if agent not in DESTINATIONS:
-        raise OwlogError(Exit.USAGE, "Approval requires an explicit target agent: codex, claude, or grok.")
+        raise OwlogError(
+            Exit.USAGE,
+            "Approval requires an explicit target agent: codex, claude, grok, antigravity, or gemini.",
+        )
     if manifest["install_allowed"] is not True:
         raise OwlogError(Exit.PATH, "This candidate is not on the automatic installation path.")
     if manifest["agent"] not in {agent, ""}:
@@ -263,7 +271,10 @@ def approve(home: Path, project: Path, *, digest: str, agent: str, decision: str
 def install(home: Path, project: Path, *, digest: str, agent: str) -> dict:
     """Copy an approved quarantine into the project. Re-check the digest first."""
     if agent not in DESTINATIONS:
-        raise OwlogError(Exit.USAGE, "Install requires an explicit target agent: codex, claude, or grok.")
+        raise OwlogError(
+            Exit.USAGE,
+            "Install requires an explicit target agent: codex, claude, grok, antigravity, or gemini.",
+        )
     root = _project(project)
     with exclusive(home):
         manifest = _revalidate(home, root, digest, agent)
@@ -272,6 +283,41 @@ def install(home: Path, project: Path, *, digest: str, agent: str) -> dict:
         _clear_staging(root, manifest)
         inventory = _read_inventory(home, manifest["project_id"])
         managed = _managed_entry(inventory, manifest["approval"]["destination"])
+        if managed is not None:
+            owners = _entry_owners(managed)
+            other_owners = [owner for owner in owners if owner != agent]
+            if managed.get("digest") == digest:
+                if not destination.exists() or not _matches_entry(destination, managed):
+                    raise OwlogError(Exit.PATH, "Installed files changed. Rollback was not attempted.")
+                updated_owners = owners if agent in owners else [*owners, agent]
+                if updated_owners != owners or managed.get("owners") != updated_owners:
+                    updated_entry = {**managed, "owners": updated_owners}
+                    inventory = [item for item in inventory if item["destination"] != updated_entry["destination"]]
+                    inventory.append(updated_entry)
+                    _write_inventory(home, manifest["project_id"], inventory)
+                action = "shared" if agent not in owners else "unchanged"
+                _audit(
+                    home,
+                    "skills-install",
+                    manifest["project_id"],
+                    digest,
+                    f"{managed['destination']} ({action}:{agent})",
+                    [managed["destination"]],
+                )
+                return {
+                    "action": action,
+                    "digest": digest,
+                    "destination": managed["destination"],
+                    "owners": updated_owners,
+                    "verified": True,
+                }
+            if other_owners:
+                raise OwlogError(
+                    Exit.PATH,
+                    "Shared destination is managed at a different digest for other agent(s): "
+                    + ", ".join(other_owners)
+                    + ". Detach or remove other owners before replacing.",
+                )
         if destination.exists():
             if managed is None:
                 raise OwlogError(Exit.PATH, "Refusing to overwrite an unmanaged skill directory.")
@@ -300,6 +346,7 @@ def install(home: Path, project: Path, *, digest: str, agent: str) -> dict:
             "action": "installed",
             "digest": digest,
             "destination": entry["destination"],
+            "owners": list(entry["owners"]),
             "verified": _matches_entry(destination, entry),
         }
         _audit(home, "skills-install", manifest["project_id"], digest, entry["destination"], [entry["destination"]])
@@ -339,6 +386,13 @@ def rollback(home: Path, project: Path, *, destination: str) -> dict:
         entry = _managed_entry(inventory, destination)
         if entry is None:
             raise OwlogError(Exit.PATH, "That destination is not an Owlog-managed skill.")
+        owners = _entry_owners(entry)
+        if len(owners) > 1:
+            raise OwlogError(
+                Exit.USAGE,
+                f"Shared skill destination is owned by multiple agents ({', '.join(owners)}). "
+                "Detach other owners with skills remove --agent before rolling back.",
+            )
         current = root / destination
         _inside(root, current)
         if current.exists() and not _matches_entry(current, entry):
@@ -363,6 +417,11 @@ def rollback(home: Path, project: Path, *, destination: str) -> dict:
                 _rehash(archived, files)
             except (OSError, TypeError, KeyError, ValueError) as exc:
                 raise OwlogError(Exit.PATH, "Archived skill revision is unreadable.") from exc
+            if _entry_owners(restored_entry) != owners:
+                raise OwlogError(
+                    Exit.PATH,
+                    "Archived skill revision belonged to a different agent owner and cannot be restored automatically.",
+                )
             if current.exists():
                 _remove_tree(current)
             _restore(archived, current, files)
@@ -379,7 +438,7 @@ def rollback(home: Path, project: Path, *, destination: str) -> dict:
         return {"action": "rolled-back", "destination": destination, "restored": previous or ""}
 
 
-def remove(home: Path, project: Path, *, destination: str) -> dict:
+def remove(home: Path, project: Path, *, destination: str, agent: str = "") -> dict:
     root = _project(project)
     with exclusive(home):
         project_id = path_project_id(root)
@@ -387,16 +446,57 @@ def remove(home: Path, project: Path, *, destination: str) -> dict:
         entry = _managed_entry(inventory, destination)
         if entry is None:
             raise OwlogError(Exit.PATH, "Refusing to remove a directory Owlog does not manage.")
+        owners = _entry_owners(entry)
+        if agent:
+            if agent not in DESTINATIONS:
+                raise OwlogError(
+                    Exit.USAGE,
+                    "Remove agent must be codex, claude, grok, antigravity, or gemini.",
+                )
+            if agent not in owners:
+                raise OwlogError(
+                    Exit.USAGE,
+                    f"Agent '{agent}' does not own {destination} (owners: {', '.join(owners) or 'none'}).",
+                )
+        elif len(owners) > 1:
+            raise OwlogError(
+                Exit.USAGE,
+                f"Shared skill destination is owned by multiple agents ({', '.join(owners)}). "
+                "Pass --agent <agent> to detach one owner without affecting the other.",
+            )
         current = root / destination
         _inside(root, current)
         if current.exists() and not _matches_entry(current, entry):
             raise OwlogError(Exit.PATH, "Installed files changed. They were left in place.")
+        remaining = [owner for owner in owners if owner != agent] if agent else []
+        if remaining:
+            updated_entry = {**entry, "agent": remaining[0], "owners": remaining}
+            inventory = [item for item in inventory if item["destination"] != destination]
+            inventory.append(updated_entry)
+            _write_inventory(home, project_id, inventory)
+            _audit(
+                home,
+                "skills-remove",
+                project_id,
+                entry["digest"],
+                f"{destination} (detached:{agent})",
+                [destination],
+            )
+            return {
+                "action": "detached",
+                "destination": destination,
+                "removed_agent": agent,
+                "remaining_owners": remaining,
+            }
         if current.exists():
             _remove_tree(current)
         inventory = [item for item in inventory if item["destination"] != destination]
         _write_inventory(home, project_id, inventory)
         _audit(home, "skills-remove", project_id, entry["digest"], destination, [destination])
-        return {"action": "removed", "destination": destination}
+        result = {"action": "removed", "destination": destination}
+        if agent:
+            result["removed_agent"] = agent
+        return result
 
 
 def render(report: dict, *, as_json: bool) -> str:
@@ -903,7 +1003,10 @@ def _rehash(directory: Path, files: list[dict]) -> None:
 def _revalidate(home: Path, root: Path, digest: str, agent: str) -> dict:
     manifest = _load_manifest(home, path_project_id(root), digest)
     if agent not in DESTINATIONS:
-        raise OwlogError(Exit.USAGE, "Install requires an explicit target agent: codex, claude, or grok.")
+        raise OwlogError(
+            Exit.USAGE,
+            "Install requires an explicit target agent: codex, claude, grok, antigravity, or gemini.",
+        )
     if manifest["install_allowed"] is not True:
         raise OwlogError(Exit.PATH, "This candidate is not on the automatic installation path.")
     approval = _read_approval(home, manifest["project_id"], digest, agent)
@@ -1035,6 +1138,7 @@ def _view(root: Path, manifest: dict, existing: list[str], action: str, existing
         "existing_files": existing,
         "existing_by_agent": existing_by_agent or {},
         "destinations": {agent: f"{path}/{manifest['name']}" for agent, path in DESTINATIONS.items()},
+        "shared_destinations": {path: list(hosts) for path, hosts in SHARED_DESTINATIONS.items()},
         "permissions": [
             "write only the approved project-local destination",
             "new files mode 0600",
@@ -1049,9 +1153,10 @@ def _view(root: Path, manifest: dict, existing: list[str], action: str, existing
         "context_metadata_note": "inventory metadata is separate and is not an always-loaded instruction",
         "provider_tokens": "unobservable",
         "copies": (
-            "Each approved agent gets its own directory. Owlog does not symlink agents together. "
-            "Grok's installed user guide also loads .agents/skills and .claude/skills, so a second copy can be read twice. "
-            "Provider-side context deduplication is unobservable."
+            "Codex and Antigravity share .agents/skills via multi-owner tracking without duplicating files; "
+            "Claude uses .claude/skills, Grok uses .grok/skills, and Gemini CLI uses .gemini/skills. "
+            "Owlog does not symlink agents together. Grok's installed user guide also loads .agents/skills "
+            "and .claude/skills, so a second copy can be read twice. Provider-side context deduplication is unobservable."
         ),
         "rollback": "restore the previous managed digest, or remove the managed files if there is no previous digest",
         "legal": manifest["legal"],
@@ -1067,7 +1172,7 @@ def _duplicate_notes(root: Path, manifest: dict) -> list[str]:
     """Compare bytes and names. A shared name is not proof that two skills are the same."""
     skill_hash = next(item["sha256"] for item in manifest["files"] if item["path"] == "SKILL.md")
     notes = []
-    for relative in DESTINATIONS.values():
+    for relative in dict.fromkeys(DESTINATIONS.values()):
         destination = root / relative / manifest["name"]
         if is_link_or_reparse(destination) or not destination.exists():
             continue
@@ -1156,6 +1261,19 @@ def _matches_entry(destination: Path, entry: dict) -> bool:
     return found == expected
 
 
+def _entry_owners(entry: dict) -> list[str]:
+    raw_owners = entry.get("owners")
+    owners: list[str] = []
+    if isinstance(raw_owners, list):
+        for item in raw_owners:
+            if isinstance(item, str) and item and item not in owners:
+                owners.append(item)
+    primary = entry.get("agent")
+    if isinstance(primary, str) and primary and primary not in owners:
+        owners.insert(0, primary)
+    return owners
+
+
 def _entry_from(manifest: dict, agent: str, previous: dict | None) -> dict:
     return {
         "name": manifest["name"],
@@ -1167,6 +1285,7 @@ def _entry_from(manifest: dict, agent: str, previous: dict | None) -> dict:
         "description_sha256": manifest.get("description_sha256", ""),
         "destination": manifest["approval"]["destination"],
         "agent": agent,
+        "owners": [agent],
         "installed_at": _now(),
         "approval": manifest["digest"],
         "files": [{"path": item["path"], "sha256": item["sha256"]} for item in manifest["files"]],
@@ -1270,6 +1389,9 @@ def _refuse_global(
         ".codex/config.toml",
         ".claude.json",
         ".grok/config.toml",
+        ".gemini/settings.json",
+        ".gemini/config/mcp_config.json",
+        ".gemini/config/hooks.json",
         "claude/claude_desktop_config.json",
     ):
         if text.endswith(forbidden):

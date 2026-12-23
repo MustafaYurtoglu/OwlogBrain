@@ -175,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
                 sys.stdin.buffer,
             )
         except OwlogError:
-            text = ""
+            text = "{}" if args.agent in {"codex", "antigravity"} else ""
         sys.stdout.write(text)
         if text and not text.endswith("\n"):
             sys.stdout.write("\n")
@@ -387,6 +387,18 @@ def _parser() -> argparse.ArgumentParser:
     )
     agents.add_argument("--task", help="With advise, the task text. Advise does not search memory.")
     agents.add_argument("--summary", action="store_true", help="With preview, show enrollment details without printing the instruction block.")
+    agents.add_argument(
+        "--agent",
+        action="append",
+        choices=("codex", "codex-desktop", "claude", "grok", "antigravity", "gemini"),
+        default=[],
+        help="Target specific host instruction file(s) with preview, apply, remove, or rollback. Repeatable.",
+    )
+    agents.add_argument(
+        "--include-gemini",
+        action="store_true",
+        help="Include GEMINI.md alongside AGENTS.md and CLAUDE.md for Gemini CLI.",
+    )
 
     context = commands.add_parser(
         "context",
@@ -457,9 +469,17 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--commit", required=True, help="40-character commit SHA.")
             command.add_argument("--skill-path", required=True, help="Relative SKILL.md path at that commit.")
         if name == "preview":
-            command.add_argument("--agent", default="", help="codex, claude, or grok. Omitted means unspecified.")
+            command.add_argument(
+                "--agent",
+                default="",
+                help="codex, claude, grok, antigravity, or gemini. Omitted means unspecified.",
+            )
         if name in {"approve", "install"}:
-            command.add_argument("--agent", default="", help="Required. codex, claude, or grok. There is no default.")
+            command.add_argument(
+                "--agent",
+                default="",
+                help="Required. codex, claude, grok, antigravity, or gemini. There is no default.",
+            )
         if name == "approve":
             command.add_argument(
                 "--decision",
@@ -468,6 +488,12 @@ def _parser() -> argparse.ArgumentParser:
             )
         if name in {"rollback", "remove"}:
             command.add_argument("--destination", required=True, help="Project-relative managed destination.")
+        if name == "remove":
+            command.add_argument(
+                "--agent",
+                default="",
+                help="Optional owner to detach from a shared destination (e.g. codex or antigravity).",
+            )
 
     benchmark = commands.add_parser(
         "benchmark",
@@ -484,7 +510,7 @@ def _parser() -> argparse.ArgumentParser:
     unified.add_argument("--category", action="append", choices=("skills", "mcp", "repos"), default=[],
                          help="Restrict eligible categories. Repeatable.")
     unified.add_argument("--profile", choices=("quick", "standard", "deep"), default="quick", help="Shared research budget.")
-    unified.add_argument("--agent", choices=("codex", "claude", "grok"), default="", help="Use this host's project capability inventory.")
+    unified.add_argument("--agent", choices=("codex", "claude", "grok", "antigravity", "gemini"), default="", help="Use this host's project capability inventory.")
     unified.add_argument("--json", action="store_true", dest="as_json")
     unified_mode = unified.add_mutually_exclusive_group()
     unified_mode.add_argument("--offline", action="store_true", help="Make no network requests. This is the default.")
@@ -515,7 +541,7 @@ def _parser() -> argparse.ArgumentParser:
     mcp_suggest = mcp_commands.add_parser("suggest", help="Rank registry candidates. Offline unless --online.")
     mcp_suggest.add_argument("--path", type=Path, help="Project directory. Default: the current directory.")
     mcp_suggest.add_argument("--task", default="", help="Task words. They are not sent to the registry as a sentence.")
-    mcp_suggest.add_argument("--agent", default="", help="grok, codex, or claude. Omitted does not assume a desktop app.")
+    mcp_suggest.add_argument("--agent", default="", help="grok, codex, claude, antigravity, or gemini. Omitted does not assume a desktop app.")
     mcp_suggest.add_argument("--limit", type=int, default=3)
     mcp_suggest.add_argument("--offline", action="store_true", help="Do not use the network. This is the default.")
     mcp_suggest.add_argument("--online", action="store_true", help="Allow the official MCP registry only.")
@@ -526,11 +552,11 @@ def _parser() -> argparse.ArgumentParser:
     mcp_inspect.add_argument("--json", action="store_true", dest="as_json")
     mcp_status = mcp_commands.add_parser("status", help="List configured server names without printing values.")
     mcp_status.add_argument("--path", type=Path, help="Project directory. Default: the current directory.")
-    mcp_status.add_argument("--agent", required=True, help="grok, codex, claude, or codex-desktop.")
+    mcp_status.add_argument("--agent", required=True, help="grok, codex, claude, antigravity, gemini, or codex-desktop.")
     mcp_status.add_argument("--json", action="store_true", dest="as_json")
     mcp_diff = mcp_commands.add_parser("diff", help="Print a configuration preview. Writes nothing.")
     mcp_diff.add_argument("--path", type=Path, help="Project directory. Default: the current directory.")
-    mcp_diff.add_argument("--agent", required=True, help="grok, codex, claude, or codex-desktop.")
+    mcp_diff.add_argument("--agent", required=True, help="grok, codex, claude, antigravity, gemini, or codex-desktop.")
     mcp_diff.add_argument("--server", required=True, help="Registry server name.")
     mcp_diff.add_argument("--online", action="store_true", help="Fetch registry metadata. Offline is the default.")
     mcp_diff.add_argument("--json", action="store_true", dest="as_json")
@@ -596,7 +622,7 @@ def _parser() -> argparse.ArgumentParser:
     for action in ("status", "preview", "apply", "remove", "dispatch"):
         command = actions.add_parser(action)
         command.add_argument("--path", type=Path, required=True, help="Explicit project root.")
-        command.add_argument("--agent", choices=("codex", "claude", "grok"), required=True)
+        command.add_argument("--agent", choices=("codex", "claude", "grok", "antigravity"), required=True)
         command.set_defaults(decision="")
         if action in ("apply", "remove"):
             command.add_argument(
@@ -876,7 +902,7 @@ def _skills(args: argparse.Namespace, home: Path) -> int:
     elif action == "rollback":
         report = rollback_skill(home, directory, destination=args.destination)
     elif action == "remove":
-        report = remove_skill(home, directory, destination=args.destination)
+        report = remove_skill(home, directory, destination=args.destination, agent=args.agent)
     else:
         raise OwlogError(Exit.USAGE, "Unknown skills action.")
     sys.stdout.write(render_install(report, as_json=args.as_json))
@@ -1010,12 +1036,16 @@ def _command_home(args: argparse.Namespace) -> tuple[Path, str]:
 
 def _agents(args: argparse.Namespace, home: Path) -> int:
     action = args.action
+    selected_agents = tuple(args.agent)
+    include_gemini = bool(args.include_gemini)
     if args.summary and action != "preview":
         raise OwlogError(Exit.USAGE, "--summary is only valid with preview.")
     if args.merge and action not in {"apply", "preview"}:
         raise OwlogError(Exit.USAGE, "--merge is only valid with preview or apply.")
     if args.task is not None and action != "advise":
         raise OwlogError(Exit.USAGE, "--task is only valid with advise.")
+    if (selected_agents or include_gemini) and action not in {"preview", "apply", "remove", "rollback"}:
+        raise OwlogError(Exit.USAGE, "--agent and --include-gemini are only valid with preview, apply, remove, or rollback.")
     if action == "advise":
         if not args.task:
             raise OwlogError(Exit.USAGE, "advise requires --task.")
@@ -1036,20 +1066,41 @@ def _agents(args: argparse.Namespace, home: Path) -> int:
         if action == "status":
             sys.stdout.write(format_status(directory.resolve(), project_id, home=home))
         else:
-            sys.stdout.write(format_preview(directory.resolve(), project_id, merge=args.merge, summary=True, home=home))
+            sys.stdout.write(
+                format_preview(
+                    directory.resolve(),
+                    project_id,
+                    merge=args.merge,
+                    summary=True,
+                    home=home,
+                    agents=selected_agents,
+                    include_gemini=include_gemini,
+                )
+            )
         return Exit.OK
     registration = _require_project(home, directory)
     target = directory.resolve()
     if action == "preview":
-        sys.stdout.write(format_preview(target, registration.project_id, merge=args.merge))
+        sys.stdout.write(
+            format_preview(
+                target,
+                registration.project_id,
+                merge=args.merge,
+                agents=selected_agents,
+                include_gemini=include_gemini,
+            )
+        )
         return Exit.OK
+    from owlog.stub import resolve_target_names, shared_readers
+
+    target_names = resolve_target_names(selected_agents, include_gemini=include_gemini)
     with exclusive(home):
         if action == "apply":
-            results = apply_managed(target, merge=args.merge)
+            results = apply_managed(target, merge=args.merge, names=target_names)
         elif action == "remove":
-            results = remove_managed(target)
+            results = remove_managed(target, names=target_names)
         elif action == "rollback":
-            results = rollback_managed(target)
+            results = rollback_managed(target, names=target_names)
         else:
             raise OwlogError(Exit.USAGE, "Unknown agents action.")
     changed = [name for name, result in results if result not in {"unchanged", "absent", "no-backup", "kept"}]
@@ -1066,6 +1117,14 @@ def _agents(args: argparse.Namespace, home: Path) -> int:
         )
     for name, result in results:
         print(f"{name}: {result}")
+        if action == "remove" and selected_agents and result in {"removed", "deleted"}:
+            readers = shared_readers(name)
+            others = [host for host in readers if host not in selected_agents]
+            if others:
+                print(
+                    f"note: {name} is shared by {', '.join(readers)}; removing its managed region affects {', '.join(others)} as well.",
+                    file=sys.stderr,
+                )
     return Exit.OK
 
 

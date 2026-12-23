@@ -8,7 +8,11 @@ export interface DetectedAgent {
   binary: string | null;
   app: string | null;
   bundle: string | null;
+  version?: string | null;
   reads: string;
+  hooks_support?: string;
+  skills_dir?: string | null;
+  mcp_support?: string;
   detected: boolean;
   executed: boolean;
 }
@@ -54,6 +58,7 @@ export interface ProjectSummary {
   checkpoint_updated: string;
   agents_md: string;
   claude_md: string;
+  gemini_md?: string;
   integration: string;
 }
 
@@ -70,6 +75,7 @@ export interface ProjectAgentsResult {
   integration: string;
   agents_md: string;
   claude_md: string;
+  gemini_md?: string;
   hooks: string;
   launcher_state: string;
   executed: boolean;

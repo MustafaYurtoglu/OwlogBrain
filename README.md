@@ -2,7 +2,7 @@
 
 **Local-first, evidence-guided project memory, cross-agent context recovery, and offline-first capability discovery for coding agents.**
 
-Owlog Brain is a zero-dependency Python 3.12+ CLI and core engine that stores durable project notes as canonical Markdown files, indexes them locally with SQLite FTS5, and returns strictly budgeted, provenance-labeled context to coding agents (Codex CLI, Claude Code, Grok, and manual handoffs for other hosts). Owlog Brain is **not** a coding agent and never calls an LLM or external API by default.
+Owlog Brain is a zero-dependency Python 3.12+ CLI and core engine that stores durable project notes as canonical Markdown files, indexes them locally with SQLite FTS5, and returns strictly budgeted, provenance-labeled context to coding agents (Codex CLI, Claude Code, Grok, Google Antigravity, Gemini CLI, and manual handoffs for other hosts). Owlog Brain is **not** a coding agent and never calls an LLM or external API by default.
 
 ---
 
@@ -31,11 +31,11 @@ Owlog Brain takes a **local-first, security-bounded** approach:
 | **Cross-Agent Context Recovery** | `checkpoint save`, `latest`, `list`, `handoff`, `resume` | On-demand semantic checkpoints with Git dirty-tree fingerprinting and staleness detection; single-command `resume --include-observed` combining verified custom-home resolution, checkpoint recovery, read-only environment readiness, and bounded relevant memory. |
 | **Evidence-Guided Unified Discovery** | `discover`, `readiness`, `context plan/inspect/guide/stats` | Offline-first task classification (distinguishing read-only feature planning, implementation, debugging, testing, and investigation), local workspace package/script/runner/skill inventory, readiness gap checks, and prioritized `inspect_first` pointers within a `1,750`-char `quick` budget. |
 | **Secure Skill, MCP & Repo Discovery** | `skills suggest/quarantine/preview/approve/install/verify/rollback/remove`, `mcp suggest/inspect/status/diff`, `repos suggest/inspect/compare` | Offline by default (`--online` required for public GitHub or official MCP registry lookups). Separate quarantine, static inspection, explicit `--decision explicit --agent <agent>` approval, project-local install, SHA-256 verification, and rollback. MCP is strictly report/preview-only (no `apply` command). |
-| **Project-Local Agent Integrations** | `agents status/preview/apply/remove/rollback/advise`, `hooks preview/apply/remove/status/dispatch` | Compact managed marker region (`<!-- owlog:start -->` ... `<!-- owlog:end -->`) in project-root `AGENTS.md` and `CLAUDE.md` with automatic backups and rollback. Optional project-local lifecycle hooks require explicit approval. Never edits global agent configs. |
+| **Project-Local Agent Integrations** | `agents status/preview/apply/remove/rollback/advise`, `hooks preview/apply/remove/status/dispatch` | Compact managed marker region (`<!-- owlog:start -->` ... `<!-- owlog:end -->`) in project-root `AGENTS.md`, `CLAUDE.md`, and optional `GEMINI.md` (`--agent gemini` / `--include-gemini`) with automatic backups and rollback. Optional project-local lifecycle hooks require explicit approval. Never edits global agent configs. |
 
 ### Planned (Not Implemented Yet)
 
-- **Minimalist Cross-Platform Desktop Application (Phase 11 — Phases 11.1–11.4 Complete; Phase 11.4.1 In Progress):** First-class macOS and Windows desktop shell built with **Tauri v2 + React 19 + TypeScript + Vite + Tailwind CSS + React Aria Components + Lucide React**, bundling the existing Python/SQLite/Markdown core via pinned `python-build-standalone` CPython `3.13.18` (`-I -B -u`) over portless framed stdio JSON-RPC 2.0 (`owlog/rpc.py`). Phase 11.4 delivered the minimalist collapsible-sidebar UI (`Projects`, `Memory`, `Checkpoints`, `Agents`, `Discover`, `Settings`), owner-approved OwlogBrain brand logo & OS icons (`.icns`/`.ico`/PNG), Light/Dark/System themes, English/Turkish localization, and strictly read-only backend wiring, visually verified on macOS `arm64`. Native Windows `x64` desktop packaging and Phase 11.5 write/approval workflows remain pending.
+- **Minimalist Cross-Platform Desktop Application (Phase 11 — Phases 11.1–11.4.1 Complete on macOS `arm64`; Phase 11.5 Next):** First-class macOS and Windows desktop shell built with **Tauri v2 + React 19 + TypeScript + Vite + Tailwind CSS + React Aria Components + Lucide React**, bundling the existing Python/SQLite/Markdown core via pinned `python-build-standalone` CPython `3.13.18` (`-I -B -u`) over portless framed stdio JSON-RPC 2.0 (`owlog/rpc.py`). Phase 11.4 delivered the minimalist collapsible-sidebar UI (`Projects`, `Memory`, `Checkpoints`, `Agents`, `Discover`, `Settings`), owner-approved OwlogBrain brand logo & OS icons (`.icns`/`.ico`/PNG), Light/Dark/System themes, English/Turkish localization, and strictly read-only backend wiring, visually verified on macOS `arm64`. Phase 11.4.1 added first-class Google Antigravity and Gemini CLI host support across CLI, RPC, and the Desktop `Agents` view. Native Windows `x64` desktop packaging and Phase 11.5 write/approval workflows remain pending.
 
 ---
 
@@ -138,12 +138,14 @@ Use `--home /tmp/owlog-demo` (or a private directory such as `%LOCALAPPDATA%\owl
 
 ## Supported Agent Integrations
 
-| Agent / Host | Detection | Instruction Region | Project-Local Hooks | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| **Codex CLI** | Supported (`PATH`, non-executing) | `AGENTS.md` | Preview / explicit apply / remove | Safe static shell command validation. |
-| **Claude Code** | Supported (`PATH`, non-executing) | `CLAUDE.md` | Preview / explicit apply / remove | Quoted command formatting (POSIX & Windows). |
-| **Grok** | Supported (`PATH`, non-executing) | `AGENTS.md` + `CLAUDE.md` | Preview / explicit apply / remove | Structured `command` + `args` array. |
-| **Other hosts** (Cursor, Windsurf, Gemini CLI, OpenCode, Copilot, Antigravity, Desktop apps) | Presence reported as `unsupported` | Manual CLI / `checkpoint handoff` | Not applied | Global configs are never modified. |
+| Agent / Host | Detection | Instruction Region | Skills Directory | Project-Local Hooks | MCP Inspection | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Codex CLI** | Supported (`PATH`, non-executing) | `AGENTS.md` | `.agents/skills` *(shared)* | Preview / explicit apply / remove (`.codex/hooks.json`) | Read-only status & diff | Safe static shell command validation. |
+| **Claude Code** | Supported (`PATH`, non-executing) | `CLAUDE.md` | `.claude/skills` | Preview / explicit apply / remove (`.claude/settings.json`) | Read-only status & diff | Quoted command formatting (POSIX & Windows). |
+| **Grok** | Supported (`PATH`, non-executing) | `AGENTS.md` + `CLAUDE.md` | `.grok/skills` | Preview / explicit apply / remove (`.grok/hooks/owlog.json`) | Read-only status & diff | Structured `command` + `args` array. |
+| **Google Antigravity** | Supported (`PATH`, `~/.gemini/bin/agy`, `.app`; non-executing version from `agy.version.json`) | `AGENTS.md` *(reused without duplication)* | `.agents/skills` *(shared with Codex via multi-owner tracking)* | Preview / explicit apply / remove (`.agents/hooks.json`, `SessionStart` + `Stop` strict protojson) | Read-only status & diff (`.agents/mcp_config.json`, `~/.gemini/config/mcp_config.json`) | **Antigravity CLI (`agy 1.6.3`) live-verified on macOS** (`SessionStart` injection, `Stop` `mechanical.json` preservation, confirmed memory & checkpoint recovery). Antigravity IDE extensions and Windows remain pending live verification. Never edits global configs or adds model-specific adapters. |
+| **Gemini CLI** | Supported (`PATH`, non-executing; not installed on local validation Mac) | `GEMINI.md` *(opt-in via `--agent gemini` or `--include-gemini`)* | `.gemini/skills` | Manual resume (`owlog resume --include-observed`) | Read-only status & diff (`.gemini/settings.json`, `~/.gemini/settings.json`) | Automatic hooks deferred until a local Gemini CLI binary is installed and verified live; folder trust managed by Gemini CLI. |
+| **Other hosts** (Cursor, Windsurf, OpenCode, Copilot, Desktop apps) | Presence reported as `unsupported` *(Codex Desktop detected via macOS bundle ID)* | Manual CLI / `checkpoint handoff` | Not applied | Not applied | Unsupported | Global configs are never modified. |
 
 ---
 

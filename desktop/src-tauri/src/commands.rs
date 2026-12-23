@@ -91,7 +91,11 @@ pub struct DetectedAgent {
     pub binary: Option<String>,
     pub app: Option<String>,
     pub bundle: Option<String>,
+    pub version: Option<String>,
     pub reads: String,
+    pub hooks_support: String,
+    pub skills_dir: Option<String>,
+    pub mcp_support: String,
     pub detected: bool,
     pub executed: bool,
 }
@@ -140,6 +144,8 @@ pub struct ProjectSummary {
     pub checkpoint_updated: String,
     pub agents_md: String,
     pub claude_md: String,
+    #[serde(default)]
+    pub gemini_md: String,
     pub integration: String,
 }
 
@@ -170,6 +176,7 @@ pub struct ProjectAgentsResult {
     pub integration: String,
     pub agents_md: String,
     pub claude_md: String,
+    pub gemini_md: String,
     pub hooks: String,
     pub launcher_state: String,
     pub executed: bool,
@@ -375,10 +382,23 @@ fn parse_agents(rows: Vec<HashMap<String, String>>) -> Vec<DetectedAgent> {
                 .filter(|v| v.as_str() != "absent")
                 .cloned();
             let bundle = entry.get("bundle").cloned();
+            let version = entry.get("version").cloned();
             let reads = entry
                 .get("reads")
                 .cloned()
                 .unwrap_or_else(|| "none".into());
+            let hooks_support = entry
+                .get("hooks")
+                .cloned()
+                .unwrap_or_else(|| "manual".into());
+            let skills_dir = entry
+                .get("skills")
+                .filter(|v| v.as_str() != "none")
+                .cloned();
+            let mcp_support = entry
+                .get("mcp")
+                .cloned()
+                .unwrap_or_else(|| "unsupported".into());
             let detected = binary.is_some() || app.is_some();
             let executed = entry.get("executed").map(|v| v == "yes").unwrap_or(false);
             DetectedAgent {
@@ -387,7 +407,11 @@ fn parse_agents(rows: Vec<HashMap<String, String>>) -> Vec<DetectedAgent> {
                 binary,
                 app,
                 bundle,
+                version,
                 reads,
+                hooks_support,
+                skills_dir,
+                mcp_support,
                 detected,
                 executed,
             }
@@ -486,6 +510,7 @@ pub fn get_project_agents(
         integration: field_str(&raw.fields, "integration", "not-applied"),
         agents_md: field_str(&raw.fields, "AGENTS.md", "not rendered"),
         claude_md: field_str(&raw.fields, "CLAUDE.md", "not rendered"),
+        gemini_md: field_str(&raw.fields, "GEMINI.md", "not rendered"),
         hooks: field_str(&raw.fields, "hooks", "not installed"),
         launcher_state: field_str(&raw.fields, "launcher_state", "unknown"),
         executed: raw.executed,

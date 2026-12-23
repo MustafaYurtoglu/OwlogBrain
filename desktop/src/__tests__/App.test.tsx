@@ -39,7 +39,25 @@ const MOCK_SNAPSHOT = {
       binary: "/opt/homebrew/bin/codex",
       app: null,
       bundle: null,
+      version: null,
       reads: "AGENTS.md",
+      hooks_support: "supported",
+      skills_dir: ".agents/skills",
+      mcp_support: "declared",
+      detected: true,
+      executed: false,
+    },
+    {
+      id: "antigravity",
+      support: "supported",
+      binary: "/Users/example/.gemini/bin/agy",
+      app: null,
+      bundle: null,
+      version: "1.6.3",
+      reads: "AGENTS.md",
+      hooks_support: "supported",
+      skills_dir: ".agents/skills",
+      mcp_support: "declared",
       detected: true,
       executed: false,
     },
@@ -49,8 +67,26 @@ const MOCK_SNAPSHOT = {
       binary: "/usr/local/bin/claude",
       app: null,
       bundle: null,
+      version: null,
       reads: "CLAUDE.md",
+      hooks_support: "supported",
+      skills_dir: ".claude/skills",
+      mcp_support: "declared",
       detected: true,
+      executed: false,
+    },
+    {
+      id: "gemini",
+      support: "supported",
+      binary: null,
+      app: null,
+      bundle: null,
+      version: null,
+      reads: "GEMINI.md",
+      hooks_support: "manual",
+      skills_dir: ".gemini/skills",
+      mcp_support: "declared",
+      detected: false,
       executed: false,
     },
     {
@@ -59,7 +95,11 @@ const MOCK_SNAPSHOT = {
       binary: null,
       app: null,
       bundle: null,
+      version: null,
       reads: "none",
+      hooks_support: "manual",
+      skills_dir: null,
+      mcp_support: "unsupported",
       detected: false,
       executed: false,
     },
@@ -87,6 +127,7 @@ const MOCK_PROJECTS = {
       checkpoint_updated: "2026-12-23T20:10:00Z",
       agents_md: "ok",
       claude_md: "not rendered",
+      gemini_md: "not rendered",
       integration: "applied",
     },
   ],
@@ -162,6 +203,7 @@ const MOCK_AGENTS = {
   integration: "applied",
   agents_md: "651",
   claude_md: "not rendered",
+  gemini_md: "not rendered",
   hooks: "not installed",
   launcher_state: "ok",
   executed: false,
@@ -242,11 +284,15 @@ describe("OwlogBrain Phase 11.4 Desktop UI", () => {
     await waitFor(() => expect(screen.getAllByText("Verify accessible minimalist views").length).toBeGreaterThan(0));
     await assertNoAxeViolations(container);
 
-    // 4. Agents — verifies installed vs connected separation (Codex connected, Claude not connected)
+    // 4. Agents — verifies installed vs connected separation (Codex & Antigravity connected via AGENTS.md, Claude not connected, Gemini supported/not installed)
     fireEvent.click(screen.getByRole("button", { name: "Agents" }));
     await waitFor(() => expect(screen.getByText("Codex CLI")).toBeInTheDocument());
-    expect(screen.getByText("Connected to project")).toBeInTheDocument();
+    expect(screen.getByText("Google Antigravity")).toBeInTheDocument();
+    expect(screen.getByText("v1.6.3")).toBeInTheDocument();
+    expect(screen.getAllByText("Connected to project").length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText("Not connected").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Hooks available").length).toBeGreaterThan(0);
+    expect(screen.getByText(/Gemini CLI.*Supported.*Manual resume/)).toBeInTheDocument();
     await assertNoAxeViolations(container);
 
     // 5. Discover — runs offline analysis without network

@@ -93,6 +93,11 @@ def render(
             lines.append(f"stub_{name.split('.')[0].lower()}: {state}")
             if over_budget(project / name):
                 exit_code = Exit.USAGE
+        gemini_path = project / "GEMINI.md"
+        if gemini_path.exists() or is_link_or_reparse(gemini_path):
+            lines.append(f"stub_gemini: {inspect(gemini_path)}")
+            if over_budget(gemini_path):
+                exit_code = Exit.USAGE
         if any(same_canonical_path(path, Path.home()) for path in registration.paths):
             lines.append("warning: project root is the home directory")
         for name in _temps(project):

@@ -657,6 +657,7 @@ class RpcServer:
             cp_updated = ""
             agents_md = "not rendered"
             claude_md = "not rendered"
+            gemini_md = "not rendered"
             integration = "not-applied"
             if exists and primary is not None:
                 try:
@@ -671,7 +672,8 @@ class RpcServer:
                 try:
                     agents_md = instruction.inspect(primary / "AGENTS.md")
                     claude_md = instruction.inspect(primary / "CLAUDE.md")
-                    states = (agents_md, claude_md)
+                    gemini_md = instruction.inspect(primary / "GEMINI.md")
+                    states = (agents_md, claude_md, gemini_md)
                     if any(
                         s in {"conflict", "over-budget", "symlink", "missing markers"}
                         or (s.isdigit() and int(s) > 1600)
@@ -702,6 +704,7 @@ class RpcServer:
                     "checkpoint_updated": cp_updated,
                     "agents_md": agents_md,
                     "claude_md": claude_md,
+                    "gemini_md": gemini_md,
                     "integration": integration,
                 }
             )

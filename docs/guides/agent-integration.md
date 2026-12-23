@@ -6,11 +6,13 @@ The contract is [../specifications/phase-2-agent-integration.md](../specificatio
 
 ## What each agent reads
 
-| Agent | Version checked on 2026-12-05 | File it reads | Not used |
+| Agent | Version / Verification | File it reads | Not used |
 | --- | --- | --- | --- |
-| Codex CLI | `codex-cli 0.174.0` | project `AGENTS.md` | `~/.codex`, skills, MCP |
-| Claude Code | `2.1.121` | project `CLAUDE.md` | Claude auto-memory, hooks, settings changes |
-| Grok | `1.0.104` | both files, after you trust the folder | `~/.grok`, `.grok/hooks`, skills |
+| Codex CLI | `codex-cli 0.174.0` | project `AGENTS.md` | `~/.codex`, global configs |
+| Claude Code | `2.1.121` | project `CLAUDE.md` | Claude auto-memory, global configs |
+| Grok | `1.0.104` / `1.0.106` | both `AGENTS.md` and `CLAUDE.md`, after you trust the folder | `~/.grok`, global configs |
+| Google Antigravity | `1.6.3` (`~/.gemini/bin/agy`, non-executing `agy.version.json`; **CLI live-verified on macOS**; IDE extensions & Windows pending) | project `AGENTS.md` (also reads `GEMINI.md` if present; Owlog reuses `AGENTS.md` to avoid duplication) | `~/.gemini/config/*`, model-specific adapters |
+| Gemini CLI | Documented (binary not locally installed on validation Mac) | project `GEMINI.md` (opt-in via `--agent gemini` or `--include-gemini`) | `~/.gemini/settings.json`, unverified auto-hooks |
 
 Codex Desktop is installed as `/Applications/ChatGPT.app`. Its `Info.plist` bundle id is `com.openai.codex`, version `26.1123.101703`, display name ChatGPT, alternate name Codex. Phase 3 treats that as verified presence and does not launch the app. Project-instruction behavior is inferred from Codex documentation, not from a desktop session. `/Applications/Codex.app` is absent and is not required. ChatGPT Classic.app is `com.openai.chat` and is not Codex. `/Applications/Claude.app` is absent. Cursor, Windsurf, Gemini CLI, OpenCode, and Copilot CLI were not on `PATH`.
 
@@ -27,12 +29,15 @@ Run them through this checkout's launcher. The short name `owlog` is not on `PAT
 /path/to/OwlogBrain/bin/owlog agents preview --path /path/to/project
 /path/to/OwlogBrain/bin/owlog agents apply --path /path/to/project
 /path/to/OwlogBrain/bin/owlog agents apply --path /path/to/project --merge
+/path/to/OwlogBrain/bin/owlog agents apply --path /path/to/project --agent antigravity
+/path/to/OwlogBrain/bin/owlog agents apply --path /path/to/project --agent gemini --merge
+/path/to/OwlogBrain/bin/owlog agents apply --path /path/to/project --include-gemini
 /path/to/OwlogBrain/bin/owlog agents remove --path /path/to/project
 /path/to/OwlogBrain/bin/owlog agents rollback --path /path/to/project
 /path/to/OwlogBrain/bin/owlog agents advise --task "investigate the cache bug"
 ```
 
-`status` and `advise` do not write and do not search memory. `preview` does not write. `apply` creates missing `AGENTS.md` and `CLAUDE.md`, or replaces the text between `<!-- owlog:start -->` and `<!-- owlog:end -->`. Text outside the markers stays. An unmarked file is left untouched unless you pass `--merge`, which appends the region. A file with a broken marker pair is refused even with `--merge`. A symlink is refused and neither file is changed.
+`status` and `advise` do not write and do not search memory. `preview` does not write. Default `apply` creates missing `AGENTS.md` and `CLAUDE.md` (covering Codex, Codex Desktop, Antigravity, Claude, and Grok without creating a duplicate `GEMINI.md`), or replaces the text between `<!-- owlog:start -->` and `<!-- owlog:end -->`. Pass `--agent <host>` (repeatable) or `--include-gemini` to target `GEMINI.md` explicitly for Gemini CLI; when both `AGENTS.md` and `GEMINI.md` contain the region, `agents status` transparently reports `antigravity_region_copies: 2`. Text outside the markers stays. An unmarked file is left untouched unless you pass `--merge`, which appends the region. A file with a broken marker pair is refused even with `--merge`. A symlink is refused and no selected file is changed.
 
 `remove` strips the region. If the file is only that region and whitespace, the file is deleted. `rollback` restores the newest `*.bak.owlog-*` sibling and then stops. Running it again does not walk back further and does not put the new text back.
 

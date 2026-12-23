@@ -33,6 +33,7 @@ _FILES = {
     "codex": Path(".codex/hooks.json"),
     "claude": Path(".claude/settings.json"),
     "grok": Path(".grok/hooks/owlog.json"),
+    "antigravity": Path(".agents/hooks.json"),
 }
 _SAFE = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./-")
 _SAFE_WINDOWS = _SAFE | {":", "\\"}
@@ -71,21 +72,42 @@ def _handler(root: Path, agent: str, event: str, *, is_windows: bool | None = No
                 "Codex runs hook commands through a shell. This path is not limited to a static safe command.",
             )
         return {"type": "command", "command": " ".join(argv), "timeout": 3}
-    if agent == "claude":
+    if agent in {"claude", "antigravity"}:
         if win:
             if any(not is_safe_windows_hook_arg(part) for part in argv):
+                label = "Antigravity" if agent == "antigravity" else "Claude"
                 raise OwlogError(
                     Exit.PATH,
-                    "Claude hook path contains characters that are unsafe for a Windows command shell.",
+                    f"{label} hook path contains characters that are unsafe for a Windows command shell.",
                 )
             return {"type": "command", "command": quote_windows_cmdline(argv), "timeout": 5}
+        if agent == "antigravity" and any(any(ord(ch) < 32 or ch == "~" for ch in part) for part in argv):
+            raise OwlogError(
+                Exit.PATH,
+                "Antigravity hook path contains control characters or '~' that are unsafe for hook command expansion.",
+            )
         return {"type": "command", "command": shlex.join(argv), "timeout": 5}
     return {"type": "command", "command": argv[0], "args": argv[1:], "timeout": 5}
 
 
 def _document(root: Path, agent: str) -> dict:
+    if agent == "gemini":
+        raise OwlogError(
+            Exit.USAGE,
+            "Gemini CLI lifecycle hooks are not locally verified. Use manual resume (owlog resume --include-observed).",
+        )
     if agent not in _FILES:
-        raise OwlogError(Exit.USAGE, "Choose codex, claude, or grok. Codex Desktop is not independently verified.")
+        raise OwlogError(
+            Exit.USAGE,
+            "Choose codex, claude, grok, or antigravity. Codex Desktop and Gemini CLI are not locally verified for automatic hooks.",
+        )
+    if agent == "antigravity":
+        return {
+            "owlog": {
+                event: [_handler(root, agent, event)]
+                for event in EVENTS[agent]
+            }
+        }
     hooks = {}
     for event in EVENTS[agent]:
         hooks[event] = [{"hooks": [_handler(root, agent, event)]}]
@@ -115,7 +137,7 @@ def _target(root: Path, agent: str) -> Path:
         if current == current.parent:
             raise OwlogError(Exit.PATH, "Refusing a hook path outside the project.")
         current = current.parent
-    if target.name.casefold() in {"config.toml", ".claude.json"}:
+    if target.name.casefold() in {"config.toml", ".claude.json", "mcp_config.json"}:
         raise OwlogError(Exit.PATH, "Refusing to edit agent configuration that is not a hook file.")
     if any(same_canonical_path(target, bp) or path_is_within_or_equal(target, bp) for bp in banned):
         raise OwlogError(Exit.PATH, "Refusing to edit a global agent configuration.")
@@ -179,9 +201,20 @@ def _conflicts(handler: dict, expected: dict, *, is_windows: bool | None = None)
     return False
 
 
-def _merge(existing: dict | None, fresh: dict) -> dict:
+def _merge(existing: dict | None, fresh: dict, *, agent: str = "") -> dict:
     if existing is None:
         return fresh
+    if agent == "antigravity":
+        merged = dict(existing)
+        if "owlog" in merged:
+            if merged["owlog"] == fresh["owlog"]:
+                return merged
+            raise OwlogError(
+                Exit.USAGE,
+                "Existing 'owlog' hook entry in .agents/hooks.json is unmanaged or changed. It was preserved.",
+            )
+        merged["owlog"] = fresh["owlog"]
+        return merged
     merged = dict(existing)
     hooks = merged.get("hooks", {})
     if not isinstance(hooks, dict):
@@ -262,7 +295,7 @@ def manage(home: Path, project: Path, agent: str, action: str, decision: str) ->
     try:
         _walk_safe(root, target)
         current, existing = _read(target)
-        merged = _merge(existing, fresh) if action != "remove" else None
+        merged = _merge(existing, fresh, agent=agent) if action != "remove" else None
     except OwlogError as exc:
         if action in {"apply", "remove"}:
             raise
@@ -276,7 +309,7 @@ def manage(home: Path, project: Path, agent: str, action: str, decision: str) ->
             current, existing = _read(target)
             project_id = path_project_id(root)
             if action == "apply":
-                merged = _merge(existing, fresh)
+                merged = _merge(existing, fresh, agent=agent)
                 if existing != merged:
                     encoded = _encode(merged)
                     if len(encoded) > _MAX_EXISTING:
@@ -292,7 +325,7 @@ def manage(home: Path, project: Path, agent: str, action: str, decision: str) ->
                 writes = True
                 _, existing = _read(target)
                 try:
-                    merged = _merge(existing, fresh)
+                    merged = _merge(existing, fresh, agent=agent)
                 except OwlogError as exc:
                     return _report(agent, target, "conflict", None, exc.message, writes=True)
     status = "absent" if existing is None else "managed" if existing == merged else "unmanaged"
@@ -309,6 +342,7 @@ def _report(agent: str, target: Path, status: str, configuration: dict | None, e
         "writes": writes,
         "authorization": "explicit decision required before apply or remove",
         "codex_desktop": "not independently verified; no hook is proposed",
+        "gemini_cli": "not locally verified; use manual resume (owlog resume --include-observed)",
         "configuration": configuration,
         "error": error,
     }

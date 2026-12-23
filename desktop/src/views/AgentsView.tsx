@@ -47,9 +47,16 @@ function isAgentEnrolledForProject(agent: DetectedAgent, status: ProjectAgentsRe
   const checks = targets.map((file) => {
     if (file === "AGENTS.md") return isStubEnrolled(status.agents_md);
     if (file === "CLAUDE.md") return isStubEnrolled(status.claude_md);
+    if (file === "GEMINI.md") return isStubEnrolled(status.gemini_md ?? "not rendered");
     return false;
   });
   return checks.length > 0 && checks.every(Boolean);
+}
+
+function formatSkillsNote(agent: DetectedAgent, t: (k: TranslationKey) => string): string | null {
+  if (!agent.skills_dir || agent.skills_dir === "none") return null;
+  const shared = agent.skills_dir === ".agents/skills" ? ` (${t("agents.skillsShared")})` : "";
+  return `${t("agents.skillsLabel")}: ${agent.skills_dir}${shared}`;
 }
 
 export function AgentsView({ activeProject, fallbackAgents, locale }: AgentsViewProps) {
@@ -125,13 +132,23 @@ export function AgentsView({ activeProject, fallbackAgents, locale }: AgentsView
             <h2 className="text-sm font-semibold">
               {t("agents.projectIntegration")} · {activeProject.name}
             </h2>
-            <StatusBadge tone={projectStatus.integration === "applied" ? "ok" : "neutral"}>
-              {projectStatus.integration === "applied"
+            <StatusBadge
+              tone={
+                projectStatus.integration === "applied" || projectStatus.integration === "partial"
+                  ? "ok"
+                  : projectStatus.integration === "blocked" || projectStatus.integration === "unmanaged"
+                    ? "warn"
+                    : "neutral"
+              }
+            >
+              {projectStatus.integration === "applied" || projectStatus.integration === "partial"
                 ? t("projects.enrolled")
-                : t("projects.notEnrolled")}
+                : projectStatus.integration === "blocked" || projectStatus.integration === "unmanaged"
+                  ? t("projects.attention")
+                  : t("projects.notEnrolled")}
             </StatusBadge>
           </div>
-          <dl className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <div className="rounded-lg border px-3 py-2" style={{ borderColor: "var(--border)" }}>
               <dt className="font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
                 AGENTS.md
@@ -143,6 +160,14 @@ export function AgentsView({ activeProject, fallbackAgents, locale }: AgentsView
                 CLAUDE.md
               </dt>
               <dd className="mt-0.5 font-medium">{formatStubLabel(projectStatus.claude_md, t)}</dd>
+            </div>
+            <div className="rounded-lg border px-3 py-2" style={{ borderColor: "var(--border)" }}>
+              <dt className="font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
+                GEMINI.md
+              </dt>
+              <dd className="mt-0.5 font-medium">
+                {formatStubLabel(projectStatus.gemini_md ?? "not rendered", t)}
+              </dd>
             </div>
             <div className="rounded-lg border px-3 py-2" style={{ borderColor: "var(--border)" }}>
               <dt className="text-[11px]" style={{ color: "var(--text-muted)" }}>
@@ -174,6 +199,8 @@ export function AgentsView({ activeProject, fallbackAgents, locale }: AgentsView
             {detected.map((agent, idx) => {
               const supported = agent.support === "supported";
               const enrolled = isAgentEnrolledForProject(agent, projectStatus);
+              const hooksSupported = agent.hooks_support === "supported";
+              const skillsNote = formatSkillsNote(agent, t);
               return (
                 <li
                   key={agent.id}
@@ -188,7 +215,14 @@ export function AgentsView({ activeProject, fallbackAgents, locale }: AgentsView
                       <Bot className="w-4 h-4" aria-hidden="true" />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-[13px] font-medium">{friendlyAgentName(agent.id)}</div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[13px] font-medium">{friendlyAgentName(agent.id)}</span>
+                        {agent.version && (
+                          <span className="text-[11px] font-mono" style={{ color: "var(--text-muted)" }}>
+                            v{agent.version}
+                          </span>
+                        )}
+                      </div>
                       <div
                         className="text-[11px] font-mono truncate max-w-md mt-0.5"
                         style={{ color: "var(--text-muted)" }}
@@ -196,10 +230,15 @@ export function AgentsView({ activeProject, fallbackAgents, locale }: AgentsView
                         {agent.binary ?? agent.app ?? "present"}
                         {agent.reads !== "none" ? ` · ${agent.reads}` : ""}
                       </div>
+                      {skillsNote && (
+                        <div className="text-[11px] mt-0.5" style={{ color: "var(--text-muted)" }}>
+                          {skillsNote}
+                        </div>
+                      )}
                     </div>
                   </div>
 
-                  {/* Explicitly separate Installed, Supported, and Enrolled states */}
+                  {/* Explicitly separate Installed, Supported, Connected, and Hook states */}
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <StatusBadge tone="neutral">{t("agents.stateDetected")}</StatusBadge>
                     <StatusBadge tone={supported ? "accent" : "warn"}>
@@ -208,6 +247,11 @@ export function AgentsView({ activeProject, fallbackAgents, locale }: AgentsView
                     <StatusBadge tone={enrolled ? "ok" : "neutral"}>
                       {enrolled ? t("agents.stateEnrolled") : t("agents.stateNotConnected")}
                     </StatusBadge>
+                    {supported && (
+                      <StatusBadge tone={hooksSupported ? "ok" : "neutral"}>
+                        {hooksSupported ? t("agents.hooksSupported") : t("agents.hooksManual")}
+                      </StatusBadge>
+                    )}
                   </div>
                 </li>
               );
@@ -222,11 +266,19 @@ export function AgentsView({ activeProject, fallbackAgents, locale }: AgentsView
             {t("agents.notDetectedGroup")} ({absent.length})
           </summary>
           <div className="mt-3 flex flex-wrap gap-2">
-            {absent.map((agent) => (
-              <StatusBadge key={agent.id} tone="neutral">
-                {friendlyAgentName(agent.id)}
-              </StatusBadge>
-            ))}
+            {absent.map((agent) => {
+              const supported = agent.support === "supported";
+              const skills = agent.skills_dir && agent.skills_dir !== "none" ? ` · ${agent.skills_dir}` : "";
+              const hooks = supported
+                ? ` · ${agent.hooks_support === "supported" ? t("agents.hooksSupported") : t("agents.hooksManual")}`
+                : "";
+              return (
+                <StatusBadge key={agent.id} tone={supported ? "accent" : "neutral"}>
+                  {friendlyAgentName(agent.id)}
+                  {supported ? ` · ${t("agents.stateSupported")}${hooks}${skills}` : ""}
+                </StatusBadge>
+              );
+            })}
           </div>
         </details>
       )}

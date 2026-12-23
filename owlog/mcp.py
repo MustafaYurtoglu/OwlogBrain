@@ -65,8 +65,10 @@ _BUILTIN = {
     "grok": frozenset({"filesystem", "browser"}),
     "codex": frozenset({"filesystem"}),
     "claude": frozenset({"filesystem"}),
+    "antigravity": frozenset({"filesystem", "browser"}),
+    "gemini": frozenset({"filesystem"}),
 }
-# Documented on 2026-12-09 for the versions observed that day.
+# Documented for observed/official host versions; never executes agents or starts servers.
 _AGENTS = {
     "grok": {
         "support": "declared",
@@ -91,6 +93,22 @@ _AGENTS = {
         "global": "~/.claude.json",
         "format": "json",
         "version_observed": "2.1.121",
+    },
+    "antigravity": {
+        "support": "declared",
+        "source": "installed Antigravity builtin docs mcp_servers.md (global ~/.gemini/config/mcp_config.json and plugin/project preview .agents/mcp_config.json; Streamable HTTP and stdio only)",
+        "project": ".agents/mcp_config.json",
+        "global": "~/.gemini/config/mcp_config.json",
+        "format": "json",
+        "version_observed": "1.6.3",
+    },
+    "gemini": {
+        "support": "declared",
+        "source": "official Gemini CLI documentation (.gemini/settings.json and ~/.gemini/settings.json; read-only inspection, CLI not locally installed)",
+        "project": ".gemini/settings.json",
+        "global": "~/.gemini/settings.json",
+        "format": "json",
+        "version_observed": "documented (CLI not locally installed)",
     },
     "codex-desktop": {
         "support": "unsupported",
@@ -538,6 +556,18 @@ def _render_remote(agent: str, name: str, url: str, env_names: list[str]) -> str
             "owlog_preview": "not a recommendation and not an approval",
         }
         return json.dumps(body, indent=2)
+    if agent == "antigravity":
+        body = {
+            "mcpServers": {name: {"url": url}},
+            "owlog_preview": "not a recommendation and not an approval; Streamable HTTP only",
+        }
+        return json.dumps(body, indent=2)
+    if agent == "gemini":
+        body = {
+            "mcpServers": {name: {"httpUrl": url}},
+            "owlog_preview": "not a recommendation and not an approval; folder trust may be required",
+        }
+        return json.dumps(body, indent=2)
     env = ""
     if env_names and _ENV_NAME.fullmatch(env_names[0]):
         env = f"\nbearer_token_env_var = \"{env_names[0]}\""
@@ -700,7 +730,7 @@ def _identifier(value: str) -> str:
 
 def _agent(agent: str) -> dict:
     if agent not in _AGENTS:
-        raise OwlogError(Exit.USAGE, "Choose grok, codex, claude, or codex-desktop.")
+        raise OwlogError(Exit.USAGE, "Choose grok, codex, claude, antigravity, gemini, or codex-desktop.")
     return _AGENTS[agent]
 
 
@@ -730,7 +760,14 @@ def _user_home(override: Path | None) -> Path:
 
 def _snapshot(root: Path) -> list[tuple[str, int]]:
     found = []
-    for relative in (".grok/config.toml", ".codex/config.toml", ".mcp.json", ".claude.json"):
+    for relative in (
+        ".grok/config.toml",
+        ".codex/config.toml",
+        ".mcp.json",
+        ".claude.json",
+        ".agents/mcp_config.json",
+        ".gemini/settings.json",
+    ):
         path = root / relative
         if path.exists() and not is_link_or_reparse(path) and path.is_file():
             found.append((relative, path.stat().st_mtime_ns))

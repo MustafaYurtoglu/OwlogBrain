@@ -989,6 +989,11 @@ def windows_global_agent_paths(
         user_home / ".claude" / "settings.local.json",
         user_home / ".claude.json",
         user_home / ".grok" / "config.toml",
+        user_home / ".gemini" / "settings.json",
+        user_home / ".gemini" / "config" / "hooks.json",
+        user_home / ".gemini" / "config" / "mcp_config.json",
+        user_home / ".agents" / "hooks.json",
+        user_home / ".agents" / "mcp_config.json",
     ]
     for key in ("APPDATA", "LOCALAPPDATA", "AppData", "LocalAppData"):
         raw = environ.get(key)
@@ -1002,6 +1007,9 @@ def windows_global_agent_paths(
                 base / "Codex" / "config.toml",
                 base / "Codex" / "hooks.json",
                 base / "Grok" / "config.toml",
+                base / "Antigravity" / "hooks.json",
+                base / "Antigravity" / "mcp_config.json",
+                base / "Gemini" / "settings.json",
             ]
         )
     seen: set[str] = set()
