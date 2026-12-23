@@ -1,0 +1,120 @@
+# ADR-005 — Self-Contained Python Runtime and Local Structured IPC
+
+Status: Accepted by project owner (Phase 11.1 — subject to Phase 11.2 feasibility & verification gates).
+Date: 2026-12-23.
+Depends on: [ADR-002](ADR-002-memory-storage.md), [ADR-003](ADR-003-security-boundaries.md), [ADR-004](ADR-004-desktop-architecture.md).
+
+## Context
+
+Owlog Brain's core engine (`owlog/`) is pure Python 3.12+ standard library with zero third-party runtime dependencies, relying on SQLite `FTS5` + `fts5vocab` and Phase 10.5's OS-specific security primitives (`flock`/`LockFileEx`, NTFS DACLs, ancestor trust verification, handle-relative creation, post-open fd verification, and bounded killable DNS subprocesses).
+
+The Phase 11 desktop application must:
+1. Run on macOS (Apple Silicon; universal optional later) and Windows 11 (x64) with **zero manual developer prerequisites** (no user-installed Python, Node.js, or Rust).
+2. Preserve 100% of existing Python core behavior and Phase 10.5 security invariants without duplicating them in Rust or JavaScript.
+3. Communicate between the Tauri Rust supervisor and Python core **without opening any listening network port** (`127.0.0.1` HTTP/WebSocket servers are prohibited).
+4. Enforce deterministic process lifecycle, timeouts, cancellation, strict argument validation, and explicit approval boundaries.
+
+## Part 1 — Python Sidecar Packaging Evaluation
+
+### Option A: Bundled Relocatable CPython (`astral-sh/python-build-standalone`) — **Recommended**
+
+Bundle a pinned, SHA-256-verified release of `python-build-standalone` (CPython 3.12 or 3.13 `install_only_stripped`) alongside Owlog's read-only `owlog/` package inside the signed Tauri app resources directory.
+
+- **Invocation:** Rust spawns `<bundle-resources>/python/bin/python3` (macOS) or `<bundle-resources>\python\python.exe` (Windows) directly via OS `exec`/`CreateProcess` (never via shell) with:
+  - `-I` (isolated mode: ignores `PYTHONPATH`, `PYTHONHOME`, `PYTHON*` env vars, user site-packages, and CWD on `sys.path`),
+  - `-B` (no `.pyc` writes into read-only signed app bundle),
+  - `-u` (unbuffered binary stdio),
+  - `-X utf8=1` (consistent UTF-8 across Windows locales),
+  - explicit entrypoint path to `<bundle-resources>/owlog_worker.py` (which prepends only the verified bundle directory to `sys.path`).
+- **SQLite FTS5 & `fts5vocab`:** Built into `python-build-standalone` CPython builds (verified via build-script inspection `-DSQLITE_ENABLE_FTS5`; must still be empirically verified against the downloaded runtime in Phase 11.2 and gated in CI via `CREATE VIRTUAL TABLE ... USING fts5(...)` + `fts5vocab`).
+- **Size & Startup (unmeasured engineering targets):** Published `install_only_stripped` archives are ~21–23 MiB compressed (`22,986,874` bytes macOS arm64 / `22,419,587` bytes Windows x64 in release `20261215`); worker startup target is ~80–150 ms (unmeasured until empirically timed on the downloaded runtime). Do **not** trim stdlib modules until exact runtime dependency requirements are established.
+- **Licensing:** `python-build-standalone` build tooling is MPL-2.0; CPython runtime is PSF-2.0; SQLite is Public Domain — compatible with Apache-2.0 distribution (retain required license notices in app About/Notices; verify bundled third-party library notices before redistribution).
+- **Code Signing (distribution consideration, not a development prerequisite):** For public end-user installers (Phase 11.6), all bundled binaries/shared libraries (`.dylib`, `.so`, `.pyd`, `.dll`, `python3`/`python.exe`) are signed recursively with Developer ID + Hardened Runtime on macOS (inside-out signing before `.app`/`.dmg` notarization) and Authenticode on Windows. Zero runtime self-extraction into `%TEMP%` or `/tmp`. Local development and CI verification in Phases 11.2–11.5 require no paid signing certificates.
+- **Subprocess compatibility:** Owlog's Phase 10.5.7C isolated DNS helper spawns `sys.executable`; with a real bundled Python executable, `sys.executable` works identically to standard CPython with zero bootloader quirks.
+
+### Option B: Nuitka (`--standalone`) — **Measured Fallback**
+
+Compiles `owlog/` to C and outputs a standalone native folder without a self-extracting bootloader.
+- **Pros:** Native Mach-O/PE layout with fewer individual `.so`/`.dylib` files to sign; low AV false-positive rate.
+- **Cons:** Slow CI builds (5–15+ min per platform), requires C toolchain + Nuitka license review per release, and `sys.executable` subprocess spawning (used by `owlog`'s isolated DNS helper) requires special handling for a frozen single entrypoint.
+- **Role:** Keep as a documented fallback only if Phase 11.2 spike uncovers an unexpected macOS notarization blocker with `python-build-standalone`.
+
+### Option C: PyInstaller (`--onefile` or `--onedir`) — **Rejected**
+
+- `--onefile` self-extracts into temp directories at runtime, breaks direct child PID tracking/clean shutdown, complicates macOS notarization, and frequently triggers Windows Defender/SmartScreen heuristic false positives.
+- `--onedir` avoids temp extraction but still carries GPL-2.0-with-exception bootloader overhead and AV false-positive risk without beating `python-build-standalone` on size, transparency, or `sys.executable` parity.
+
+## Part 2 — Portless Local Structured IPC Architecture
+
+```text
++-----------------------------------+
+|  React + TypeScript (WebView)     |  Untrusted presentation layer; strict CSP;
+|  No direct FS, shell, or network  |  no Node.js; no raw CLI flag construction
++-----------------+-----------------+
+                  | Tauri v2 typed invoke() / Channel (in-process WebView IPC)
+                  v
++-----------------------------------+
+|  Rust Supervisor (Tauri Core)     |  Allowlisted commands; schema validation;
+|  - Process lifecycle & Job Object |  explicit approval state machine;
+|  - Timeouts & cancellation        |  native OS folder picker; URL allowlist
++-----------------+-----------------+
+                  | Dedicated anonymous OS pipes (stdin / stdout)
+                  | Content-Length framed JSON-RPC 2.0 (UTF-8, <= 4 MiB/frame)
+                  | No listening TCP/UDP/HTTP port, no named pipe/Unix socket exposed
+                  v
++-----------------------------------+
+|  Bundled Python Worker (-I -B -u) |  Calls owlog/* core functions directly;
+|  - Serializes writes via .lock    |  preserves Phase 10.5 ACL, ancestor-trust,
+|  - Enforces deadline_guard        |  credential-refusal & offline defaults
++-----------------------------------+
+```
+
+### Protocol Contract (`owlog.rpc`)
+- **Transport:** Anonymous OS pipes (`stdin` = Rust→Python requests; `stdout` = Python→Rust responses/progress; `stderr` = bounded diagnostic ring buffer, never parsed as protocol data). Because the pipes are inherited only by the child process, no other local process can connect to a port or socket.
+- **Framing:** `Content-Length: <N>\r\n\r\n<UTF-8 JSON>` (same proven framing as LSP), hard frame cap **4 MiB** (protects both sides against unbounded memory allocation).
+- **Messages:** Strict JSON-RPC 2.0 subset:
+  - Request: `{"jsonrpc":"2.0","id":<u64>,"method":"<allowlisted_method>","params":{...}}`
+  - Response: `{"jsonrpc":"2.0","id":<u64>,"result":{...}}` or `{"jsonrpc":"2.0","id":<u64>,"error":{"code":<i32>,"message":"...","data":{"owlog_exit":<i32>,"safe_detail":"..."}}}`
+  - Cancel notification: `{"jsonrpc":"2.0","method":"$/cancel","params":{"id":<u64>}}`
+- **No stdout pollution:** At worker startup, `owlog.rpc` captures file descriptor `1` exclusively for framed JSON-RPC and redirects Python `sys.stdout` to `sys.stderr` so accidental `print()` calls can never corrupt the framing stream.
+
+### Process Lifecycle & Clean Termination
+1. **Lazy spawn, no daemon:** Worker starts on app launch (or first command) and exits when the desktop window quits. Zero background service runs after app exit.
+2. **Environment hygiene:** Rust spawns Python with `env_clear()` plus a minimal platform allowlist (`HOME`/`USERPROFILE`, `LOCALAPPDATA`, `APPDATA`, `SYSTEMROOT`, `COMSPEC`, `TEMP`/`TMP`, `PATH` for read-only tool detection, `OWLOG_HOME` only if explicitly configured, `OWLOG_EXCLUDE_PROJECTS` if set). Never forwards secrets or untrusted `PYTHON*` vars.
+3. **Orphan prevention:**
+   - **Windows:** Assign the Python child to a Win32 Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. If the Rust process crashes or exits unexpectedly, Windows kernel automatically terminates the Python worker and any child (e.g., `git` or DNS helper).
+   - **macOS:** Spawn in its own process group (`setpgid`), monitor parent PID / pipe EOF inside Python (worker immediately self-exits on stdin EOF), and on Rust drop send `shutdown` RPC → wait 1.5 s → `SIGTERM` to process group → wait 1.0 s → `SIGKILL` to process group.
+4. **Crash recovery:** Unexpected worker exit surfaces a clear non-technical UI banner with a one-click **Restart Engine** action (bounded automatic restart max 1 time for idle crashes; never silently loops).
+
+### Timeouts, Cancellation & Concurrency
+- **Deadlines:** Every RPC method has a bounded default timeout enforced on **both** sides (e.g., `status`/`recall`/`resume`: 10 s; `init`/`remember`/`checkpoint`: 15 s; `--online` discovery/inspect: 30 s matching `owlog` budgets).
+- **Cancellation:** User cancel sends `$/cancel` and aborts pending UI state; if the worker does not unwind within 2 s (e.g., blocked syscall), Rust recycles the worker process cleanly without corrupting Markdown/SQLite (protected by atomic writes and `OWLOG_HOME/.lock`).
+- **Write serialization:** Rust dispatches mutating RPCs sequentially through an internal queue while `owlog/lock.py` continues to enforce cross-process locking against concurrent CLI usage (e.g., a coding agent running `bin/owlog` in a terminal while the desktop app is open).
+
+### Argument Validation & Explicit Approval Boundaries
+- **Zero raw CLI pass-through:** The WebView never sends shell strings or raw `argv` arrays. Every Tauri command accepts a strongly typed Rust struct (`serde` with `#[serde(deny_unknown_fields)]`), validates enums, length caps, and path formats, and maps to an allowlisted RPC method.
+- **Directory selection boundary:** Enrolling a project uses Tauri's native OS folder picker (`tauri-plugin-dialog`) in Rust; Rust checks that the selected path is an existing directory and not overlapping `OWLOG_HOME` before calling `init`.
+- **Two-phase Rust-enforced approval tokens for sensitive actions:**
+  Sensitive actions cannot be executed by a single WebView `invoke()`. They require a two-step flow enforced in Rust memory:
+  1. `prepare_<action>` runs read-only preview/quarantine/diff in Python and returns structured preview data + a short-lived single-use `approval_nonce` (bound to exact action type + target path + SHA-256 digest, expiring after 5 minutes).
+  2. The UI displays a clear human-readable confirmation modal showing exact files/changes/network target. Only after explicit user confirmation does `confirm_<action>(approval_nonce)` run; Rust verifies the nonce matches the exact pending preview before sending the explicit approval parameters (`--decision explicit`, etc.) to Python.
+  - **Actions gated by explicit approval:**
+    - `agents apply` / `agents remove` / `agents rollback` (edits project `AGENTS.md`/`CLAUDE.md`)
+    - `hooks apply` / `hooks remove` (edits project lifecycle hook files)
+    - `skills quarantine` (network download), `skills approve` + `skills install` (digest-pinned install), `skills remove` / `rollback`
+    - `init --share-with` (sharing memory across two directories)
+    - Any `--online` discovery/repo/MCP lookup (explicit user toggle per search; offline remains the default)
+
+## Decision
+
+Adopt **bundled `python-build-standalone` CPython (`-I -B -u`)** supervised by Tauri's Rust core over **portless Content-Length framed stdio JSON-RPC 2.0**, with Win32 Job Objects / POSIX process-group cleanup and Rust-enforced two-phase approval nonces.
+
+## Consequences
+
+- Zero network ports opened by Owlog Desktop; zero local HTTP CSRF/DNS-rebinding surface.
+- Full compatibility with concurrent CLI usage (`bin/owlog` / `bin/owlog.cmd`) via shared Markdown files, SQLite FTS5, and `OWLOG_HOME/.lock`.
+- Requires adding a thin, zero-dependency `owlog/rpc.py` module (in Phase 11.2) that wraps existing `owlog` core functions with structured JSON responses without altering CLI behavior.
+
+## What Would Reverse This
+
+- Phase 11.2 notarization testing on macOS shows signing `python-build-standalone` shared libraries is significantly less reliable than `Nuitka --standalone` (in which case we switch packaging only while keeping the exact same framed stdio JSON-RPC IPC contract).

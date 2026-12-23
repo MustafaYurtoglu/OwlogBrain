@@ -35,7 +35,7 @@ Owlog Brain takes a **local-first, security-bounded** approach:
 
 ### Planned (Not Implemented Yet)
 
-- **Minimalist Cross-Platform Desktop Application (Phase 11):** Planned for macOS and Windows as first-class platforms after Phase 10.5.8 sign-off and after dedicated UI/UX, accessibility, desktop architecture, and testing skill review. Evaluates **Tauri + React + TypeScript** as the preferred candidate (not yet a finalized architecture decision) to wrap the existing secure local-first Python engine into an intuitive UI with automatic AI agent detection, simple project enrollment, clear memory and checkpoint management, integrated skill/MCP/repository discovery, light and dark themes, and low resource consumption — requiring no terminal and no manual Python, Node.js, or Rust installation for ordinary end users.
+- **Minimalist Cross-Platform Desktop Application (Phase 11 — Architecture Approved, Phase 11.2 In Progress):** Planned for macOS and Windows as first-class platforms following Phase 10.5 closure. Phase 11.1 architecture and skill/repository research ([Phase 11.1 report](docs/architecture/2026-12-23-phase-11.1-desktop-architecture-and-skill-research.md), [ADR-004](docs/architecture/ADR-004-desktop-architecture.md), [ADR-005](docs/architecture/ADR-005-python-sidecar-and-ipc.md)) received owner approval for **Tauri v2 + React 19 + TypeScript + Vite + Tailwind CSS + React Aria Components** wrapping the existing Python/SQLite/Markdown engine over portless local stdio JSON-RPC (subject to Phase 11.2–11.6 validation gates).
 
 ---
 
@@ -151,7 +151,7 @@ Use `--home /tmp/owlog-demo` (or a private directory such as `%LOCALAPPDATA%\owl
 
 | Platform | Python Matrix | Status | Verification Basis |
 | :--- | :--- | :--- | :--- |
-| **macOS** (Apple Silicon) | Python `3.12`, `3.13`, `3.14` | **Hosted CI passing; physical 10.5.7B/C validation pending** | Hosted Cross-Platform CI (`macos-latest`, Python `3.12`, `3.13`, `3.14`) passing on commit `e74405b` (run `50664207235`, `6/6` jobs). Native Apple Silicon (MacBook Air M3) suite verified through Phase 10.5.5; physical macOS validation for Phase 10.5.7B/C is pending in Phase 10.5.8. Intel macOS is untested. |
+| **macOS** (Apple Silicon) | Python `3.12`, `3.13`, `3.14` | **Tested & verified** | Hosted Cross-Platform CI (`macos-latest`, Python `3.12`, `3.13`, `3.14`) passing on commit `e74405b` (run `50664207235`, `6/6` jobs). Physical Apple Silicon (MacBook Air M3, macOS `26.6.2`, `arm64`, Python `3.14.6`) Phase 10.5.8 validation accepted by project owner at `e07adb8`: `8/8` isolated POSIX CLI checks, `30/30` targeted security/repository regression tests (`tests.test_platform_security` `21/21`, `tests.test_repos` `9/9`), byte-identical `.owlog/project.json` binding integrity, and clean `/tmp` fixture removal. Intel macOS is untested. |
 | **Windows 11** (64-bit) | Python `3.12`, `3.13`, `3.14` | **Tested & verified** | Hosted Cross-Platform CI (`windows-latest`, Python `3.12`, `3.13`, `3.14`) passing on commit `e74405b` (run `50664207235`, `6/6` jobs). Native Windows 11 full suite, CLI readiness smoke checks, and independent non-admin standard-account NTFS isolation (`19/19` checks) verified ([Windows 11 guide](docs/guides/windows-validation.md)). Windows 10 and ARM64 Windows are untested. |
 | **Linux** | Python `3.12`–`3.14` | **Best-effort** | POSIX primitives are compatible; Linux is not a mandatory release gate and is untested in CI. |
 
@@ -220,8 +220,8 @@ Owlog Brain has been evaluated both on deterministic local synthetic harnesses (
 ## Roadmap & Desktop Application Plan
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for the complete phase history and schedule:
-1. **Phase 10.5 (`10.5.1`–`10.5.7C` Complete; `10.5.8` In Progress):** Cross-platform macOS & Windows foundation, NTFS/POSIX filesystem security hardening, independent Windows 11 non-admin account isolation verification, bounded DNS/streaming deadlines, passing 6-job cross-platform CI, and Phase 10.5.8 Windows validation complete. Physical macOS (Apple Silicon) validation remains pending to close Phase 10.5.8.
-2. **Phase 11 (Next / Planned):** Minimalist cross-platform desktop application for macOS and Windows (evaluating **Tauri + React + TypeScript** as the preferred candidate, not yet finalized, bundling the local-first Python engine so ordinary users need no terminal or manual Python/Node/Rust installs), starting with **Phase 11.1** architecture ADR and UI/UX, accessibility, desktop architecture, and testing skill review after Phase 10.5.8 closes.
+1. **Phase 10.5 (`10.5.1`–`10.5.8` Complete):** Cross-platform macOS & Windows foundation closed. Verified by `6/6` cross-platform CI (run `50664207235`), physical Windows 11 native CLI + `19/19` independent non-admin standard-account isolation, and owner-accepted physical macOS Apple Silicon (`arm64`, macOS `26.6.2`, Python `3.14.6`) validation (`8/8` isolated POSIX CLI checks, `30/30` targeted regression tests, byte-identical real binding integrity, clean fixture removal; two non-blocking observations recorded in [docs/ROADMAP.md](docs/ROADMAP.md)).
+2. **Phase 11 (`11.1` Approved; `11.2+` Next):** Minimalist cross-platform desktop application for macOS and Windows. **Phase 11.1** architecture evaluation, individual skill/repository audit, UX architecture, and ADRs ([Phase 11.1 report](docs/architecture/2026-12-23-phase-11.1-desktop-architecture-and-skill-research.md), [ADR-004](docs/architecture/ADR-004-desktop-architecture.md), [ADR-005](docs/architecture/ADR-005-python-sidecar-and-ipc.md)) are approved by the project owner, subject to Phase 11.2–11.6 validation gates.
 
 ---
 
