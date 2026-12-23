@@ -1,0 +1,18 @@
+# Node & Vite build artifacts
+node_modules/
+dist/
+
+# Rust build artifacts & Tauri generated files
+src-tauri/target/
+src-tauri/gen/
+
+# Downloaded & staged Python runtimes (never commit binaries to Git)
+runtime-cache/
+src-tauri/resources/python/
+src-tauri/resources/owlog/
+src-tauri/resources/owlog_worker.py
+src-tauri/resources/RUNTIME_MANIFEST.json
+
+# OS noise
+.DS_Store
+Thumbs.db
