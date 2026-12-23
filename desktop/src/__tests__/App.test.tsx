@@ -314,7 +314,8 @@ describe("OwlogBrain Phase 11.4 Desktop UI", () => {
     expect(screen.getAllByText("Connected to project").length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText("Not connected").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Hooks available").length).toBeGreaterThan(0);
-    expect(screen.getByText(/Gemini CLI.*Supported.*Manual resume/)).toBeInTheDocument();
+    expect(screen.getByText("Gemini CLI")).toBeInTheDocument();
+    expect(screen.getAllByText("Manual handoff").length).toBeGreaterThan(0);
     await assertNoAxeViolations(container);
 
     // 5. Discover — runs offline analysis without network
@@ -623,5 +624,185 @@ describe("OwlogBrain Phase 11.4 Desktop UI", () => {
     await assertNoAxeViolations(container);
     fireEvent.click(screen.getByRole("button", { name: "Confirm & Save Checkpoint" }));
     await waitFor(() => expect(screen.getByText("Checkpoint saved cleanly.")).toBeInTheDocument());
+  });
+
+  it("enforces shared AGENTS.md confirmation and two-phase hook enable in Agents view", async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      switch (cmd) {
+        case "get_launch_preview_options":
+          return Promise.resolve({ view: null, theme: null, lang: null });
+        case "get_desktop_snapshot":
+          return Promise.resolve(MOCK_SNAPSHOT);
+        case "list_projects":
+          return Promise.resolve(MOCK_PROJECTS);
+        case "get_project_agents":
+          return Promise.resolve({
+            ...MOCK_AGENTS,
+            instruction_files: [
+              {
+                filename: "AGENTS.md",
+                state: "644",
+                status: "up_to_date",
+                needs_repair: false,
+                has_user_content: true,
+                user_content_excerpt: "# Team Rules",
+                backup_available: true,
+                shared_readers: ["codex", "codex-desktop", "grok", "antigravity"],
+              },
+            ],
+            hook_statuses: [
+              {
+                agent: "antigravity",
+                supported: true,
+                mode: "automatic",
+                status: "absent",
+                path: ".agents/hooks.json",
+                events: ["SessionStart", "Stop"],
+                rollback_available: false,
+                error: "",
+                live_verified_note: "Antigravity CLI is live-verified on macOS only.",
+              },
+              {
+                agent: "gemini",
+                supported: false,
+                mode: "manual",
+                status: "manual",
+                path: null,
+                events: [],
+                rollback_available: false,
+                error: "",
+                live_verified_note: "Automatic hooks are disabled; use manual resume.",
+              },
+            ],
+          });
+        case "preview_agent_integration":
+          return Promise.resolve({
+            project_path: "/tmp/demo-workspace",
+            project_id: "path-1111222233334444",
+            home: "/tmp/owlog-home",
+            home_source: "default",
+            agent: "antigravity",
+            operation: "disconnect",
+            merge: false,
+            launcher_state: "ok",
+            managed_region_chars: 644,
+            managed_region_preview: "",
+            files: [
+              {
+                filename: "AGENTS.md",
+                current_state: "644",
+                current_status: "up_to_date",
+                planned_action: "remove_region",
+                has_user_content: true,
+                user_content_excerpt: "# Team Rules",
+                backup_available: true,
+                shared_readers: ["codex", "codex-desktop", "grok", "antigravity"],
+                other_affected_hosts: ["codex", "codex-desktop", "grok"],
+              },
+            ],
+            shared_impact: {
+              is_shared: true,
+              affected_files: ["AGENTS.md"],
+              affected_hosts: ["antigravity", "codex", "codex-desktop", "grok"],
+              other_hosts: ["codex", "codex-desktop", "grok"],
+              requires_shared_confirmation: true,
+              warning: "AGENTS.md is shared with Codex CLI, Codex Desktop, Grok Build.",
+            },
+            needs_merge_opt_in: false,
+            can_apply: true,
+            blocking_reason: "",
+            enrollment_note: "Connecting writes project-local instructions only.",
+            live_verified_note: "Antigravity CLI is live-verified on macOS only.",
+            preview_digest: "e".repeat(64),
+            approval_token: "f".repeat(64),
+            approval_expires_in_secs: 120,
+            writes: false,
+          });
+        case "confirm_agent_integration":
+          return Promise.resolve({
+            status: "applied",
+            agent: "antigravity",
+            operation: "disconnect",
+            project_id: "path-1111222233334444",
+            project_path: "/tmp/demo-workspace",
+            home: "/tmp/owlog-home",
+            home_source: "default",
+            results: [{ filename: "AGENTS.md", outcome: "removed" }],
+            writes: true,
+          });
+        case "preview_hook_change":
+          return Promise.resolve({
+            project_path: "/tmp/demo-workspace",
+            project_id: "path-1111222233334444",
+            home: "/tmp/owlog-home",
+            home_source: "default",
+            agent: "antigravity",
+            operation: "enable",
+            supported: true,
+            status: "absent",
+            planned_action: "create_hook_file",
+            hook_file: ".agents/hooks.json",
+            events: ["SessionStart", "Stop"],
+            has_existing_config: false,
+            configuration_preview: '{"owlog":{}}',
+            can_apply: true,
+            blocking_reason: "",
+            global_config_note: "Writes a project-local hook file only. Global assistant settings are never modified.",
+            live_verified_note: "Antigravity CLI is live-verified on macOS only.",
+            preview_digest: "9".repeat(64),
+            approval_token: "8".repeat(64),
+            approval_expires_in_secs: 120,
+            writes: false,
+          });
+        case "confirm_hook_change":
+          return Promise.resolve({
+            status: "managed",
+            agent: "antigravity",
+            operation: "enable",
+            project_id: "path-1111222233334444",
+            project_path: "/tmp/demo-workspace",
+            home: "/tmp/owlog-home",
+            home_source: "default",
+            hook_file: ".agents/hooks.json",
+            events: ["SessionStart", "Stop"],
+            writes: true,
+          });
+        default:
+          return Promise.resolve({});
+      }
+    });
+
+    const { container } = render(<App />);
+    await waitFor(() => expect(screen.getByText("demo-workspace")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "Agents" }));
+    await waitFor(() => expect(screen.getByText("CLI live-verified (macOS)")).toBeInTheDocument());
+
+    // 1. Shared AGENTS.md disconnect blocks Confirm until shared-impact checkbox is ticked
+    fireEvent.click(screen.getAllByRole("button", { name: "Disconnect" })[0]);
+    await waitFor(() => expect(screen.getByText("Shared instruction file impact")).toBeInTheDocument());
+    const confirmDisconnect = screen.getByRole("button", { name: "Confirm & Disconnect" });
+    expect(confirmDisconnect).toBeDisabled();
+    await assertNoAxeViolations(container);
+
+    fireEvent.click(
+      screen.getByLabelText("I understand this change also affects the other listed assistants sharing this file.")
+    );
+    expect(confirmDisconnect).not.toBeDisabled();
+    fireEvent.click(confirmDisconnect);
+    await waitFor(() =>
+      expect(
+        screen.getByText("Owlog managed instructions removed while preserving your own text.")
+      ).toBeInTheDocument()
+    );
+
+    // 2. Lifecycle hook enable preview & confirm
+    fireEvent.click(screen.getAllByRole("button", { name: "Enable automatic handoff" })[0]);
+    await waitFor(() => expect(screen.getByText(".agents/hooks.json")).toBeInTheDocument());
+    await assertNoAxeViolations(container);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm & Enable Handoff" }));
+    await waitFor(() =>
+      expect(screen.getByText("Project-local automatic handoff hooks enabled.")).toBeInTheDocument()
+    );
   });
 });

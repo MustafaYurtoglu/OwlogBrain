@@ -71,6 +71,33 @@ struct EngineHealthPayload {
     writes: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstructionFileStatus {
+    pub filename: String,
+    pub state: String,
+    pub status: String,
+    pub needs_repair: bool,
+    pub has_user_content: bool,
+    pub user_content_excerpt: String,
+    pub backup_available: bool,
+    pub shared_readers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentHookStatus {
+    pub agent: String,
+    pub supported: bool,
+    pub mode: String,
+    pub status: String,
+    pub path: Option<String>,
+    pub events: Vec<String>,
+    pub rollback_available: bool,
+    pub error: String,
+    pub live_verified_note: String,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AgentsStatusPayload {
@@ -82,6 +109,12 @@ struct AgentsStatusPayload {
     project_id: Option<String>,
     agents: Vec<HashMap<String, String>>,
     fields: HashMap<String, Value>,
+    #[serde(default)]
+    instruction_files: Vec<InstructionFileStatus>,
+    #[serde(default)]
+    hook_statuses: Vec<AgentHookStatus>,
+    #[serde(default)]
+    launcher_state: String,
     #[allow(dead_code)]
     text: String,
     executed: bool,
@@ -183,6 +216,8 @@ pub struct ProjectAgentsResult {
     pub gemini_md: String,
     pub hooks: String,
     pub launcher_state: String,
+    pub instruction_files: Vec<InstructionFileStatus>,
+    pub hook_statuses: Vec<AgentHookStatus>,
     pub executed: bool,
     pub writes: bool,
     pub agents: Vec<DetectedAgent>,
@@ -828,6 +863,11 @@ pub fn get_project_agents(
         None => json!({}),
     };
     let raw: AgentsStatusPayload = supervisor.call_typed("agents.status", params, DEFAULT_TIMEOUT)?;
+    let launcher_state = if !raw.launcher_state.is_empty() {
+        raw.launcher_state
+    } else {
+        field_str(&raw.fields, "launcher_state", "unknown")
+    };
     Ok(ProjectAgentsResult {
         project_path: raw.project_path,
         project_id: raw.project_id,
@@ -836,7 +876,9 @@ pub fn get_project_agents(
         claude_md: field_str(&raw.fields, "CLAUDE.md", "not rendered"),
         gemini_md: field_str(&raw.fields, "GEMINI.md", "not rendered"),
         hooks: field_str(&raw.fields, "hooks", "not installed"),
-        launcher_state: field_str(&raw.fields, "launcher_state", "unknown"),
+        launcher_state,
+        instruction_files: raw.instruction_files,
+        hook_statuses: raw.hook_statuses,
         executed: raw.executed,
         writes: raw.writes,
         agents: parse_agents(raw.agents),
@@ -1660,4 +1702,439 @@ pub fn get_checkpoint_detail(
         checkpoint: raw.checkpoint,
         writes: raw.writes,
     })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentIntegrationFilePlan {
+    pub filename: String,
+    pub current_state: String,
+    pub current_status: String,
+    pub planned_action: String,
+    pub has_user_content: bool,
+    pub user_content_excerpt: String,
+    pub backup_available: bool,
+    pub shared_readers: Vec<String>,
+    pub other_affected_hosts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedInstructionImpact {
+    pub is_shared: bool,
+    pub affected_files: Vec<String>,
+    pub affected_hosts: Vec<String>,
+    pub other_hosts: Vec<String>,
+    pub requires_shared_confirmation: bool,
+    pub warning: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAgentIntegrationPreview {
+    project_path: String,
+    project_id: String,
+    home: String,
+    home_source: String,
+    agent: String,
+    operation: String,
+    merge: bool,
+    launcher_state: String,
+    managed_region_chars: u64,
+    managed_region_preview: String,
+    files: Vec<AgentIntegrationFilePlan>,
+    shared_impact: SharedInstructionImpact,
+    needs_merge_opt_in: bool,
+    can_apply: bool,
+    blocking_reason: String,
+    enrollment_note: String,
+    live_verified_note: String,
+    preview_digest: String,
+    writes: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AgentIntegrationPreview {
+    pub project_path: String,
+    pub project_id: String,
+    pub home: String,
+    pub home_source: String,
+    pub agent: String,
+    pub operation: String,
+    pub merge: bool,
+    pub launcher_state: String,
+    pub managed_region_chars: u64,
+    pub managed_region_preview: String,
+    pub files: Vec<AgentIntegrationFilePlan>,
+    pub shared_impact: SharedInstructionImpact,
+    pub needs_merge_opt_in: bool,
+    pub can_apply: bool,
+    pub blocking_reason: String,
+    pub enrollment_note: String,
+    pub live_verified_note: String,
+    pub preview_digest: String,
+    pub approval_token: Option<String>,
+    pub approval_expires_in_secs: Option<u64>,
+    pub writes: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentIntegrationOutcome {
+    pub filename: String,
+    pub outcome: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentIntegrationResult {
+    pub status: String,
+    pub agent: String,
+    pub operation: String,
+    pub project_id: String,
+    pub project_path: String,
+    pub home: String,
+    pub home_source: String,
+    pub results: Vec<AgentIntegrationOutcome>,
+    pub writes: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHookChangePreview {
+    project_path: String,
+    project_id: String,
+    home: String,
+    home_source: String,
+    agent: String,
+    operation: String,
+    supported: bool,
+    status: String,
+    planned_action: String,
+    hook_file: Option<String>,
+    events: Vec<String>,
+    has_existing_config: bool,
+    configuration_preview: String,
+    can_apply: bool,
+    blocking_reason: String,
+    global_config_note: String,
+    live_verified_note: String,
+    preview_digest: String,
+    writes: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct HookChangePreview {
+    pub project_path: String,
+    pub project_id: String,
+    pub home: String,
+    pub home_source: String,
+    pub agent: String,
+    pub operation: String,
+    pub supported: bool,
+    pub status: String,
+    pub planned_action: String,
+    pub hook_file: Option<String>,
+    pub events: Vec<String>,
+    pub has_existing_config: bool,
+    pub configuration_preview: String,
+    pub can_apply: bool,
+    pub blocking_reason: String,
+    pub global_config_note: String,
+    pub live_verified_note: String,
+    pub preview_digest: String,
+    pub approval_token: Option<String>,
+    pub approval_expires_in_secs: Option<u64>,
+    pub writes: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookChangeResult {
+    pub status: String,
+    pub agent: String,
+    pub operation: String,
+    pub project_id: String,
+    pub project_path: String,
+    pub home: String,
+    pub home_source: String,
+    pub hook_file: Option<String>,
+    pub events: Vec<String>,
+    pub writes: bool,
+}
+
+fn validate_integration_agent(raw: &str) -> Result<String, WorkerError> {
+    let trimmed = raw.trim();
+    if matches!(
+        trimmed,
+        "antigravity" | "gemini" | "codex" | "codex-desktop" | "claude" | "grok"
+    ) {
+        return Ok(trimmed.to_string());
+    }
+    Err(WorkerError::new(
+        "UNSUPPORTED_ASSISTANT",
+        "This assistant does not support managed project instructions in OwlogBrain.",
+        "Use manual handoff from Checkpoints for unsupported assistants.",
+        vec![],
+    ))
+}
+
+fn validate_integration_operation(raw: &str) -> Result<String, WorkerError> {
+    let trimmed = raw.trim();
+    if matches!(trimmed, "connect" | "repair" | "disconnect" | "rollback") {
+        return Ok(trimmed.to_string());
+    }
+    Err(WorkerError::new(
+        "INVALID_OPERATION",
+        "Unsupported assistant integration action.",
+        "Choose Connect, Repair, Disconnect, or Roll back.",
+        vec![],
+    ))
+}
+
+fn validate_hook_operation(raw: &str) -> Result<String, WorkerError> {
+    let trimmed = raw.trim();
+    if matches!(trimmed, "enable" | "disable") {
+        return Ok(trimmed.to_string());
+    }
+    Err(WorkerError::new(
+        "INVALID_OPERATION",
+        "Unsupported automatic handoff hook action.",
+        "Choose Enable or Disable.",
+        vec![],
+    ))
+}
+
+#[tauri::command]
+pub fn preview_agent_integration(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    project_path: String,
+    agent: String,
+    operation: String,
+    merge: bool,
+) -> Result<AgentIntegrationPreview, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let valid_agent = validate_integration_agent(&agent)?;
+    let valid_op = validate_integration_operation(&operation)?;
+
+    let raw: RawAgentIntegrationPreview = supervisor.call_typed(
+        "agents.integration.preview",
+        json!({
+            "project_path": valid_path,
+            "agent": valid_agent,
+            "operation": valid_op,
+            "merge": merge,
+        }),
+        DEFAULT_TIMEOUT,
+    )?;
+
+    let (approval_token, approval_expires_in_secs) = if raw.can_apply {
+        let params_digest = ApprovalManager::params_digest(
+            "agents.integration.v1",
+            &json!({
+                "agent": raw.agent,
+                "operation": raw.operation,
+                "merge": raw.merge,
+            }),
+        );
+        let (tok, ttl) = approvals.issue(
+            "agents.integration.apply",
+            &raw.project_path,
+            &raw.project_id,
+            &params_digest,
+            &raw.preview_digest,
+        )?;
+        (Some(tok), Some(ttl))
+    } else {
+        (None, None)
+    };
+
+    Ok(AgentIntegrationPreview {
+        project_path: raw.project_path,
+        project_id: raw.project_id,
+        home: raw.home,
+        home_source: raw.home_source,
+        agent: raw.agent,
+        operation: raw.operation,
+        merge: raw.merge,
+        launcher_state: raw.launcher_state,
+        managed_region_chars: raw.managed_region_chars,
+        managed_region_preview: raw.managed_region_preview,
+        files: raw.files,
+        shared_impact: raw.shared_impact,
+        needs_merge_opt_in: raw.needs_merge_opt_in,
+        can_apply: raw.can_apply,
+        blocking_reason: raw.blocking_reason,
+        enrollment_note: raw.enrollment_note,
+        live_verified_note: raw.live_verified_note,
+        preview_digest: raw.preview_digest,
+        approval_token,
+        approval_expires_in_secs,
+        writes: raw.writes,
+    })
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn confirm_agent_integration(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    approval_token: String,
+    project_path: String,
+    project_id: String,
+    agent: String,
+    operation: String,
+    merge: bool,
+    acknowledge_shared_impact: bool,
+    preview_digest: String,
+) -> Result<AgentIntegrationResult, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let valid_agent = validate_integration_agent(&agent)?;
+    let valid_op = validate_integration_operation(&operation)?;
+    let _guard = approvals.mutation_guard()?;
+
+    let params_digest = ApprovalManager::params_digest(
+        "agents.integration.v1",
+        &json!({
+            "agent": valid_agent,
+            "operation": valid_op,
+            "merge": merge,
+        }),
+    );
+
+    approvals.consume(
+        &approval_token,
+        "agents.integration.apply",
+        &valid_path,
+        project_id.trim(),
+        &params_digest,
+        preview_digest.trim(),
+    )?;
+
+    supervisor.call_typed(
+        "agents.integration.apply",
+        json!({
+            "project_path": valid_path,
+            "agent": valid_agent,
+            "operation": valid_op,
+            "merge": merge,
+            "acknowledge_shared_impact": acknowledge_shared_impact,
+            "expected_preview_digest": preview_digest.trim(),
+        }),
+        DEFAULT_TIMEOUT,
+    )
+}
+
+#[tauri::command]
+pub fn preview_hook_change(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    project_path: String,
+    agent: String,
+    operation: String,
+) -> Result<HookChangePreview, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let valid_agent = validate_integration_agent(&agent)?;
+    let valid_op = validate_hook_operation(&operation)?;
+
+    let raw: RawHookChangePreview = supervisor.call_typed(
+        "hooks.manage.preview",
+        json!({
+            "project_path": valid_path,
+            "agent": valid_agent,
+            "operation": valid_op,
+        }),
+        DEFAULT_TIMEOUT,
+    )?;
+
+    let (approval_token, approval_expires_in_secs) = if raw.supported && raw.can_apply {
+        let params_digest = ApprovalManager::params_digest(
+            "hooks.manage.v1",
+            &json!({
+                "agent": raw.agent,
+                "operation": raw.operation,
+            }),
+        );
+        let (tok, ttl) = approvals.issue(
+            "hooks.manage.apply",
+            &raw.project_path,
+            &raw.project_id,
+            &params_digest,
+            &raw.preview_digest,
+        )?;
+        (Some(tok), Some(ttl))
+    } else {
+        (None, None)
+    };
+
+    Ok(HookChangePreview {
+        project_path: raw.project_path,
+        project_id: raw.project_id,
+        home: raw.home,
+        home_source: raw.home_source,
+        agent: raw.agent,
+        operation: raw.operation,
+        supported: raw.supported,
+        status: raw.status,
+        planned_action: raw.planned_action,
+        hook_file: raw.hook_file,
+        events: raw.events,
+        has_existing_config: raw.has_existing_config,
+        configuration_preview: raw.configuration_preview,
+        can_apply: raw.can_apply,
+        blocking_reason: raw.blocking_reason,
+        global_config_note: raw.global_config_note,
+        live_verified_note: raw.live_verified_note,
+        preview_digest: raw.preview_digest,
+        approval_token,
+        approval_expires_in_secs,
+        writes: raw.writes,
+    })
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn confirm_hook_change(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    approval_token: String,
+    project_path: String,
+    project_id: String,
+    agent: String,
+    operation: String,
+    preview_digest: String,
+) -> Result<HookChangeResult, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let valid_agent = validate_integration_agent(&agent)?;
+    let valid_op = validate_hook_operation(&operation)?;
+    let _guard = approvals.mutation_guard()?;
+
+    let params_digest = ApprovalManager::params_digest(
+        "hooks.manage.v1",
+        &json!({
+            "agent": valid_agent,
+            "operation": valid_op,
+        }),
+    );
+
+    approvals.consume(
+        &approval_token,
+        "hooks.manage.apply",
+        &valid_path,
+        project_id.trim(),
+        &params_digest,
+        preview_digest.trim(),
+    )?;
+
+    supervisor.call_typed(
+        "hooks.manage.apply",
+        json!({
+            "project_path": valid_path,
+            "agent": valid_agent,
+            "operation": valid_op,
+            "expected_preview_digest": preview_digest.trim(),
+        }),
+        DEFAULT_TIMEOUT,
+    )
 }

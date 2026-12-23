@@ -58,6 +58,10 @@ pub fn run() {
             commands::preview_checkpoint_save,
             commands::confirm_checkpoint_save,
             commands::get_checkpoint_detail,
+            commands::preview_agent_integration,
+            commands::confirm_agent_integration,
+            commands::preview_hook_change,
+            commands::confirm_hook_change,
         ])
         .build(tauri::generate_context!())
         .expect("error while building OwlogBrain desktop shell");

@@ -102,7 +102,11 @@ Compiles `owlog/` to C and outputs a standalone native folder without a self-ext
     - `project.enroll.apply` (Phase 11.5.1 — initializes `.owlog/project.json` or explicitly shares memory with an existing project)
     - `memory.save.apply` (Phase 11.5.2 — creates a project/global Markdown memory note or supersedes an active note with explicit confirmation for agent observations)
     - `checkpoint.save.apply` (Phase 11.5.2 — saves a new semantic checkpoint without executing tests or overwriting mechanical hook metadata)
-    - `agents apply` / `agents remove` / `agents rollback`, `hooks apply` / `hooks remove`, `skills quarantine` / `approve` / `install`, and opt-in `--online` discovery (Phase 11.5.3)
+    - `agents.integration.apply` (Phase 11.5.3 — connects, repairs, disconnects, or rolls back project-local managed instruction blocks in `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` with shared-file impact disclosure, mandatory confirmation for shared removal/rollback, and user-text preservation)
+    - `hooks.manage.apply` (Phase 11.5.3 — enables or disables project-local lifecycle hooks for verified supported hosts while preserving existing project settings and never modifying global assistant configs; Gemini CLI and Codex Desktop remain manual)
+    - `skills quarantine` / `approve` / `install`, and opt-in `--online` discovery (Phase 11.5.4)
+
+- **Bundled standalone CLI launcher & relocation handling (Phase 11.5.3):** Packaged builds bundle `resources/bin/owlog` (POSIX) / `resources/bin/owlog.cmd` (Windows, pending native Windows validation) invoking bundled CPython `3.13.18` (`-I -B -u -X utf8=1`) on `resources/owlog_cli.py` with zero host Python dependency. Because project-local instruction blocks (`AGENTS.md`/`CLAUDE.md`/`GEMINI.md`) and hook files embed the absolute launcher path, users should place `OwlogBrain.app` in a stable location (such as `/Applications/OwlogBrain.app`). If the app bundle moves or updates to a new path, instruction files automatically surface `Needs repair` (`outdated`), and snapshot-verified hook files surface a relocation conflict prompting a clean disable/rollback + re-enable rather than silently appending duplicate broken hook entries.
 
 ## Decision
 

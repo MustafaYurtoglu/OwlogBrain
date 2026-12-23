@@ -45,7 +45,9 @@
     "resources": [
       "resources/python",
       "resources/owlog",
+      "resources/bin",
       "resources/owlog_worker.py",
+      "resources/owlog_cli.py",
       "resources/RUNTIME_MANIFEST.json"
     ],
     "macOS": {

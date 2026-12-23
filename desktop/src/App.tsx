@@ -321,6 +321,7 @@ export function App() {
               activeProject={activeProject}
               fallbackAgents={snapshot?.agents ?? []}
               locale={locale}
+              onDataChanged={() => loadCoreData(false)}
             />
           )}
 

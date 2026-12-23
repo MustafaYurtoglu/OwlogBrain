@@ -149,6 +149,8 @@ _ALLOWED_METHODS: tuple[str, ...] = (
     "project.status",
     "project.enroll.preview",
     "agents.status",
+    "agents.integration.preview",
+    "hooks.manage.preview",
     "memory.list",
     "memory.recall",
     "memory.save.preview",
@@ -164,7 +166,34 @@ _WRITE_METHODS: tuple[str, ...] = (
     "project.enroll.apply",
     "memory.save.apply",
     "checkpoint.save.apply",
+    "agents.integration.apply",
+    "hooks.manage.apply",
 )
+
+_SUPPORTED_INTEGRATION_AGENTS: tuple[str, ...] = (
+    "antigravity",
+    "gemini",
+    "codex",
+    "codex-desktop",
+    "claude",
+    "grok",
+)
+_HOOK_SUPPORTED_AGENTS: tuple[str, ...] = ("codex", "claude", "grok", "antigravity")
+_INTEGRATION_OPERATIONS = frozenset({"connect", "repair", "disconnect", "rollback"})
+_HOOK_OPERATIONS = frozenset({"enable", "disable"})
+_FRIENDLY_HOST_NAMES: dict[str, str] = {
+    "antigravity": "Google Antigravity",
+    "gemini": "Gemini CLI",
+    "codex": "Codex CLI",
+    "codex-desktop": "Codex Desktop",
+    "claude": "Claude Code",
+    "grok": "Grok Build",
+}
+_LIVE_VERIFIED_NOTES: dict[str, str] = {
+    "antigravity": "Antigravity CLI is live-verified on macOS only (IDE extensions and Windows remain pending).",
+    "gemini": "Automatic hooks are disabled; Gemini CLI live verification is pending. Use manual resume.",
+    "codex-desktop": "Manual handoff only; automatic lifecycle hooks are not supported.",
+}
 
 _SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 
@@ -508,6 +537,8 @@ class RpcServer:
             "project.status": self._project_status,
             "project.enroll.preview": self._project_enroll_preview,
             "agents.status": self._agents_status,
+            "agents.integration.preview": self._agents_integration_preview,
+            "hooks.manage.preview": self._hooks_manage_preview,
             "memory.list": self._memory_list,
             "memory.recall": self._memory_recall,
             "memory.save.preview": self._memory_save_preview,
@@ -522,6 +553,8 @@ class RpcServer:
             self._handlers["project.enroll.apply"] = self._project_enroll_apply
             self._handlers["memory.save.apply"] = self._memory_save_apply
             self._handlers["checkpoint.save.apply"] = self._checkpoint_save_apply
+            self._handlers["agents.integration.apply"] = self._agents_integration_apply
+            self._handlers["hooks.manage.apply"] = self._hooks_manage_apply
 
     def _active_methods(self) -> list[str]:
         if self.allow_writes:
@@ -1153,6 +1186,121 @@ class RpcServer:
             "writes": True,
         }
 
+    @staticmethod
+    def _extract_user_content(text: str) -> str:
+        region = instruction._region(text)
+        if region is None:
+            return text.strip()
+        start = text.find(instruction.START)
+        end = text.find(instruction.END)
+        kept = text[:start] + text[end + len(instruction.END) :]
+        return kept.strip()
+
+    @classmethod
+    def _inspect_instruction_file(cls, project: Path, filename: str) -> dict[str, Any]:
+        path = project / filename
+        state = instruction.inspect(path)
+        plan_action, _, _ = instruction.managed_plans(project, merge=False, names=(filename,))[0]
+        status_map = {
+            "unchanged": "up_to_date",
+            "replace": "outdated",
+            "create": "not_connected",
+            "refuse-unmarked": "unmarked",
+            "refuse-broken": "broken",
+            "refuse-symlink": "symlink",
+            "refuse-unreadable": "unreadable",
+        }
+        status = status_map.get(plan_action, "unreadable")
+        needs_repair = status in {"outdated", "broken"} or (state.isdigit() and int(state) > 1600)
+        has_user_content = False
+        user_excerpt = ""
+        if path.exists() and not is_link_or_reparse(path) and path.is_file():
+            try:
+                raw = path.read_bytes()
+                if len(raw) <= 262_144:
+                    user_text = cls._extract_user_content(raw.decode("utf-8"))
+                    if user_text:
+                        has_user_content = True
+                        safe_excerpt = sanitize_error_text(user_text)
+                        user_excerpt = safe_excerpt[:580] + ("..." if len(safe_excerpt) > 580 else "")
+            except (OSError, UnicodeError):
+                pass
+        return {
+            "filename": filename,
+            "state": state,
+            "status": status,
+            "needs_repair": needs_repair,
+            "has_user_content": has_user_content,
+            "user_content_excerpt": user_excerpt,
+            "backup_available": instruction.backup_status(path) == "available",
+            "shared_readers": list(instruction.shared_readers(filename)),
+        }
+
+    @staticmethod
+    def _inspect_hook_statuses(home: Path, project: Path) -> list[dict[str, Any]]:
+        from owlog import hooks as hooks_mod
+
+        project_id = path_project_id(project)
+        results: list[dict[str, Any]] = []
+        for agent in _SUPPORTED_INTEGRATION_AGENTS:
+            if agent in _HOOK_SUPPORTED_AGENTS:
+                rel_path = str(hooks_mod._FILES[agent])
+                try:
+                    rep = hooks_mod.manage(home, project, agent, "status", "")
+                    status = str(rep.get("status", "unavailable"))
+                    events = list(rep.get("events", []))
+                    error = sanitize_error_text(str(rep.get("error", "")))
+                except (OSError, OwlogError) as exc:
+                    status = "unavailable"
+                    events = []
+                    error = sanitize_error_text(getattr(exc, "message", str(exc)))
+                rollback_available = False
+                try:
+                    snap = hooks_mod._load_snapshot(home, project_id, agent)
+                    target = hooks_mod._target(project, agent)
+                    if snap is not None and target.is_file() and not is_link_or_reparse(target):
+                        raw = target.read_bytes()
+                        rollback_available = hooks_mod._sha(raw) == snap.get("written_sha256")
+                    elif snap is None and target.is_file() and not is_link_or_reparse(target):
+                        fresh = hooks_mod._document(project, agent)
+                        rollback_available = target.read_bytes() == hooks_mod._encode(fresh)
+                except (OSError, OwlogError):
+                    rollback_available = False
+                if rollback_available and status != "managed":
+                    status = "conflict"
+                    error = (
+                        "Existing Owlog hook points to a previous or relocated launcher path. "
+                        "Disable automatic handoff to roll back cleanly, then re-enable from this location."
+                    )
+                results.append(
+                    {
+                        "agent": agent,
+                        "supported": True,
+                        "mode": "automatic",
+                        "status": status,
+                        "path": rel_path,
+                        "events": events,
+                        "rollback_available": rollback_available,
+                        "error": error,
+                        "live_verified_note": _LIVE_VERIFIED_NOTES.get(agent, ""),
+                    }
+                )
+            else:
+                results.append(
+                    {
+                        "agent": agent,
+                        "supported": False,
+                        "mode": "manual",
+                        "status": "manual",
+                        "path": None,
+                        "events": [],
+                        "rollback_available": False,
+                        "error": "",
+                        "live_verified_note": _LIVE_VERIFIED_NOTES.get(agent, ""),
+                    }
+                )
+        return results
+
     def _agents_status(self, params: dict[str, Any]) -> dict[str, Any]:
         _check_allowed_params(params, frozenset({"project_path", "home"}))
         project = _resolve_project_dir(_opt_str(params, "project_path"))
@@ -1164,6 +1312,16 @@ class RpcServer:
                 project_id = registration.project_id
         text = format_agents_status(project, project_id, home=home)
         fields, agents = _parse_key_value_lines(text)
+        instruction_files = (
+            [self._inspect_instruction_file(project, name) for name in instruction.ALL_NAMES]
+            if project is not None
+            else []
+        )
+        hook_statuses = (
+            self._inspect_hook_statuses(home, project)
+            if project is not None and project_id is not None
+            else []
+        )
         return {
             "home": str(home),
             "home_source": home_source,
@@ -1171,9 +1329,630 @@ class RpcServer:
             "project_id": project_id,
             "agents": agents,
             "fields": fields,
+            "instruction_files": instruction_files,
+            "hook_statuses": hook_statuses,
+            "launcher_state": instruction.launcher_state(),
             "text": text,
             "executed": False,
             "writes": False,
+        }
+
+    @staticmethod
+    def _simulate_rollback_action(path: Path, backup: Path | None) -> str:
+        if is_link_or_reparse(path):
+            return "refuse-symlink"
+        if backup is None:
+            return "no_backup"
+        if backup.name.endswith(".missing"):
+            if not path.exists():
+                return "unchanged"
+            try:
+                current = path.read_bytes()
+            except OSError:
+                return "kept"
+            return "delete_file" if current == instruction._CREATED else "kept"
+        try:
+            data = backup.read_bytes()
+            current = path.read_bytes() if path.exists() else None
+            text = data.decode("utf-8")
+        except (OSError, UnicodeError):
+            return "kept"
+        if current == data:
+            return "unchanged"
+        expected: set[bytes | None] = set()
+        for source in {text, text.replace("\r\n", "\n").replace("\r", "\n")}:
+            region = instruction._region(source)
+            if region is None:
+                if instruction.START in source or instruction.END in source:
+                    return "kept"
+                expected.add(instruction._append_stub(source).encode("utf-8"))
+            else:
+                start = source.index(region)
+                before, after = source[:start], source[start + len(region) :]
+                stub = instruction.STUB.replace("\n", instruction._line_ending(region))
+                removed = before + after
+                expected.add((before + stub + after).encode("utf-8"))
+                expected.add(removed.encode("utf-8") if removed.strip() else None)
+        return "restore_backup" if current in expected else "kept"
+
+    def _inspect_agent_integration(
+        self,
+        params: dict[str, Any],
+    ) -> tuple[Path, Path, str, str, tuple[str, ...], dict[str, Any]]:
+        """Read-only inspection for assistant instruction connect/repair/disconnect/rollback."""
+        project = _resolve_project_dir(_req_str(params, "project_path"))
+        assert project is not None
+        home, home_source = _resolve_read_home(_opt_str(params, "home"), project)
+        if not home.exists():
+            raise OwlogError(Exit.UNREGISTERED, "This directory is not a registered project.")
+        registration = load_bound_project(home, project)
+        if registration is None:
+            raise OwlogError(Exit.UNREGISTERED, "This directory is not a registered project.")
+        project_id = registration.project_id
+
+        agent = _req_str(params, "agent", max_len=32).strip()
+        if agent not in _SUPPORTED_INTEGRATION_AGENTS:
+            raise OwlogError(
+                Exit.USAGE,
+                f"Assistant '{agent}' is not supported for managed project instructions.",
+            )
+        operation = _req_str(params, "operation", max_len=24).strip()
+        if operation not in _INTEGRATION_OPERATIONS:
+            raise _RpcError(
+                ERR_INVALID_PARAMS,
+                "Parameter 'operation' must be connect, repair, disconnect, or rollback.",
+            )
+        merge = _opt_bool(params, "merge", default=False)
+        target_names = instruction.resolve_target_names((agent,))
+        launcher = instruction.launcher_state()
+
+        file_plans: list[dict[str, Any]] = []
+        digest_files: list[dict[str, Any]] = []
+        needs_merge_opt_in = False
+        blocking_reason = ""
+
+        for filename in target_names:
+            path = project / filename
+            file_info = self._inspect_instruction_file(project, filename)
+            if is_link_or_reparse(path):
+                current_sha = "symlink"
+            elif path.is_file():
+                current_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            else:
+                current_sha = "absent"
+
+            backups: list[Path] = []
+            try:
+                backups = instruction._list_backups(path)
+            except OwlogError:
+                backups = []
+            latest_backup = backups[-1] if backups else None
+            backup_name = latest_backup.name if latest_backup is not None else ""
+            backup_sha = (
+                hashlib.sha256(latest_backup.read_bytes()).hexdigest()
+                if latest_backup is not None and latest_backup.is_file()
+                else "none"
+            )
+
+            if operation in {"connect", "repair"}:
+                planned_action, _, _ = instruction.managed_plans(project, merge=merge, names=(filename,))[0]
+                if planned_action == "refuse-unmarked":
+                    needs_merge_opt_in = True
+                    blocking_reason = (
+                        f"{filename} already exists with custom instructions and no Owlog markers. "
+                        "Enable 'Append to existing file' to add Owlog's managed block while preserving your text."
+                    )
+                elif planned_action == "refuse-symlink":
+                    blocking_reason = f"Refusing to modify symlinked file {filename}."
+                elif planned_action == "refuse-broken":
+                    blocking_reason = f"{filename} has incomplete Owlog markers. Fix or remove stray markers first."
+                elif planned_action == "refuse-unreadable":
+                    blocking_reason = f"{filename} is not readable UTF-8 text."
+            elif operation == "disconnect":
+                if is_link_or_reparse(path):
+                    planned_action = "refuse-symlink"
+                    blocking_reason = f"Refusing to modify symlinked file {filename}."
+                elif not path.exists():
+                    planned_action = "absent"
+                else:
+                    try:
+                        text = path.read_bytes().decode("utf-8")
+                    except (OSError, UnicodeError):
+                        planned_action = "unchanged"
+                    else:
+                        region = instruction._region(text)
+                        if region is None:
+                            planned_action = "unchanged"
+                        else:
+                            start = text.find(instruction.START)
+                            end = text.find(instruction.END)
+                            kept = text[:start] + text[end + len(instruction.END) :]
+                            planned_action = "delete_file" if kept.strip() == "" else "remove_region"
+            else:  # rollback
+                planned_action = self._simulate_rollback_action(path, latest_backup)
+                if planned_action == "refuse-symlink":
+                    blocking_reason = f"Refusing to modify symlinked file {filename}."
+
+            readers = list(instruction.shared_readers(filename))
+            other_readers = [h for h in readers if h != agent]
+            file_plans.append(
+                {
+                    "filename": filename,
+                    "current_state": file_info["state"],
+                    "current_status": file_info["status"],
+                    "planned_action": planned_action,
+                    "has_user_content": file_info["has_user_content"],
+                    "user_content_excerpt": file_info["user_content_excerpt"],
+                    "backup_available": bool(latest_backup is not None),
+                    "shared_readers": readers,
+                    "other_affected_hosts": other_readers,
+                }
+            )
+            digest_files.append(
+                {
+                    "filename": filename,
+                    "current_sha256": current_sha,
+                    "backup_name": backup_name,
+                    "backup_sha256": backup_sha,
+                    "planned_action": planned_action,
+                }
+            )
+
+        if operation in {"connect", "repair"}:
+            if launcher != "ok" and not blocking_reason:
+                blocking_reason = "The local Owlog launcher is missing or not executable."
+            can_apply = launcher == "ok" and not any(
+                fp["planned_action"].startswith("refuse-") for fp in file_plans
+            )
+        elif operation == "disconnect":
+            can_apply = not any(fp["planned_action"] == "refuse-symlink" for fp in file_plans)
+        else:
+            has_restorable = any(fp["planned_action"] in {"restore_backup", "delete_file"} for fp in file_plans)
+            can_apply = has_restorable and not any(fp["planned_action"] == "refuse-symlink" for fp in file_plans)
+            if not can_apply and not blocking_reason:
+                blocking_reason = (
+                    "No safe backup is available to restore (or the instruction file was edited after Owlog last updated it)."
+                )
+
+        affected_shared_files = [fp["filename"] for fp in file_plans if len(fp["shared_readers"]) > 1]
+        all_shared_hosts = sorted({h for fp in file_plans if len(fp["shared_readers"]) > 1 for h in fp["shared_readers"]})
+        other_shared_hosts = [h for h in all_shared_hosts if h != agent]
+        will_modify_shared = any(
+            fp["planned_action"] not in {"unchanged", "absent", "no_backup", "kept"}
+            and len(fp["shared_readers"]) > 1
+            for fp in file_plans
+        )
+        requires_shared_confirmation = bool(
+            other_shared_hosts and will_modify_shared and operation in {"disconnect", "rollback"}
+        )
+
+        shared_warning = ""
+        if other_shared_hosts and affected_shared_files:
+            names_joined = ", ".join(_FRIENDLY_HOST_NAMES.get(h, h) for h in other_shared_hosts)
+            files_joined = ", ".join(affected_shared_files)
+            if operation == "disconnect":
+                shared_warning = (
+                    f"{files_joined} is shared with {names_joined}. Removing Owlog's managed block "
+                    f"will also disconnect those assistants from this project while keeping your own text intact."
+                )
+            elif operation == "rollback":
+                shared_warning = (
+                    f"{files_joined} is shared with {names_joined}. Rolling back this file "
+                    f"will also change or remove the managed block for those assistants."
+                )
+            else:
+                shared_warning = (
+                    f"{files_joined} is shared with {names_joined}. Updating it keeps one compact managed block "
+                    f"shared cleanly without duplicating instructions."
+                )
+
+        canonical_proj = canonical_project_path(project)
+        digest_input = {
+            "project_path": canonical_proj,
+            "project_id": project_id,
+            "home": str(home),
+            "agent": agent,
+            "operation": operation,
+            "merge": merge,
+            "launcher_state": launcher,
+            "files": digest_files,
+            "other_shared_hosts": other_shared_hosts,
+            "requires_shared_confirmation": requires_shared_confirmation,
+        }
+        preview_digest = hashlib.sha256(
+            json.dumps(digest_input, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+        payload: dict[str, Any] = {
+            "project_path": canonical_proj,
+            "project_id": project_id,
+            "home": str(home),
+            "home_source": home_source,
+            "agent": agent,
+            "operation": operation,
+            "merge": merge,
+            "launcher_state": launcher,
+            "managed_region_chars": len(instruction.STUB),
+            "managed_region_preview": instruction.STUB if operation in {"connect", "repair"} else "",
+            "files": file_plans,
+            "shared_impact": {
+                "is_shared": bool(other_shared_hosts),
+                "affected_files": affected_shared_files,
+                "affected_hosts": all_shared_hosts,
+                "other_hosts": other_shared_hosts,
+                "requires_shared_confirmation": requires_shared_confirmation,
+                "warning": shared_warning,
+            },
+            "needs_merge_opt_in": needs_merge_opt_in,
+            "can_apply": can_apply,
+            "blocking_reason": blocking_reason,
+            "enrollment_note": (
+                "Connecting writes project-local instructions only. It does not launch assistants "
+                "or prove that an assistant has loaded the file in a live session."
+            ),
+            "live_verified_note": _LIVE_VERIFIED_NOTES.get(agent, ""),
+            "preview_digest": preview_digest,
+            "writes": False,
+        }
+        return project, home, home_source, project_id, target_names, payload
+
+    def _agents_integration_preview(self, params: dict[str, Any]) -> dict[str, Any]:
+        _check_allowed_params(params, frozenset({"project_path", "agent", "operation", "merge", "home"}))
+        _, _, _, _, _, payload = self._inspect_agent_integration(params)
+        return payload
+
+    def _agents_integration_apply(self, params: dict[str, Any]) -> dict[str, Any]:
+        if not self.allow_writes:
+            raise _RpcError(ERR_METHOD_NOT_FOUND, "Write methods are disabled in read-only mode.")
+        _check_allowed_params(
+            params,
+            frozenset(
+                {
+                    "project_path",
+                    "agent",
+                    "operation",
+                    "merge",
+                    "acknowledge_shared_impact",
+                    "home",
+                    "expected_preview_digest",
+                }
+            ),
+        )
+        expected_digest = _req_str(params, "expected_preview_digest", max_len=64)
+        if not _SHA256_HEX.fullmatch(expected_digest):
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'expected_preview_digest' must be a 64-char hex digest.")
+        ack_shared = _opt_bool(params, "acknowledge_shared_impact", default=False)
+
+        preview_params = {
+            k: v
+            for k, v in params.items()
+            if k not in {"expected_preview_digest", "acknowledge_shared_impact"}
+        }
+        project, home, home_source, project_id, target_names, preview = self._inspect_agent_integration(preview_params)
+        if preview["preview_digest"] != expected_digest:
+            raise _RpcError(
+                ERR_STALE_PREVIEW,
+                "Instruction files changed since preview. Please review the updated changes before confirming.",
+                {"category": "stale_preview"},
+            )
+        if not preview["can_apply"]:
+            raise OwlogError(
+                Exit.USAGE,
+                preview["blocking_reason"] or "Cannot apply this integration change in its current state.",
+            )
+        if preview["shared_impact"]["requires_shared_confirmation"] and not ack_shared:
+            raise OwlogError(
+                Exit.USAGE,
+                "Explicit confirmation of shared instruction file impact is required before changing or removing a shared file.",
+            )
+
+        operation = preview["operation"]
+        merge = bool(preview["merge"])
+        ensure_home(home)
+        with exclusive(home):
+            _, _, _, _, locked_names, locked_preview = self._inspect_agent_integration(preview_params)
+            if locked_preview["preview_digest"] != expected_digest:
+                raise _RpcError(
+                    ERR_STALE_PREVIEW,
+                    "Instruction files changed before the update could complete. Please review a fresh preview.",
+                    {"category": "stale_preview"},
+                )
+            if operation in {"connect", "repair"}:
+                raw_results = instruction.apply_managed(project, merge=merge, names=locked_names)
+            elif operation == "disconnect":
+                raw_results = instruction.remove_managed(project, names=locked_names)
+            else:
+                raw_results = instruction.rollback_managed(project, names=locked_names)
+
+            results = [{"filename": name, "outcome": outcome} for name, outcome in raw_results]
+            writes = any(outcome not in {"unchanged", "absent", "no-backup", "kept"} for _, outcome in raw_results)
+            if writes:
+                audit_append(
+                    home,
+                    command=f"desktop-agents-{operation}",
+                    project_id=project_id,
+                    record_id=None,
+                    title=f"{preview['agent']}:{operation}",
+                    paths=[name for name, _ in raw_results],
+                    exit_code=Exit.OK,
+                    actor="user",
+                )
+        return {
+            "status": "applied" if writes else "unchanged",
+            "agent": preview["agent"],
+            "operation": operation,
+            "project_id": project_id,
+            "project_path": preview["project_path"],
+            "home": str(home),
+            "home_source": home_source,
+            "results": results,
+            "writes": writes,
+        }
+
+    def _inspect_hook_manage(
+        self,
+        params: dict[str, Any],
+    ) -> tuple[Path, Path, str, str, dict[str, Any]]:
+        """Read-only inspection for project-local lifecycle hook enable/disable."""
+        from owlog import hooks as hooks_mod
+
+        project = _resolve_project_dir(_req_str(params, "project_path"))
+        assert project is not None
+        home, home_source = _resolve_read_home(_opt_str(params, "home"), project)
+        if not home.exists():
+            raise OwlogError(Exit.UNREGISTERED, "This directory is not a registered project.")
+        registration = load_bound_project(home, project)
+        if registration is None:
+            raise OwlogError(Exit.UNREGISTERED, "This directory is not a registered project.")
+        project_id = registration.project_id
+
+        agent = _req_str(params, "agent", max_len=32).strip()
+        if agent not in _SUPPORTED_INTEGRATION_AGENTS:
+            raise OwlogError(
+                Exit.USAGE,
+                f"Assistant '{agent}' is not supported for project-local lifecycle hooks.",
+            )
+        operation = _req_str(params, "operation", max_len=16).strip()
+        if operation not in _HOOK_OPERATIONS:
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'operation' must be enable or disable.")
+
+        canonical_proj = canonical_project_path(project)
+        if agent not in _HOOK_SUPPORTED_AGENTS:
+            reason = (
+                "Gemini CLI automatic hooks remain disabled until local live verification is completed. "
+                "Use manual resume (owlog resume --include-observed)."
+                if agent == "gemini"
+                else "Codex Desktop uses manual handoff only; automatic lifecycle hooks are not supported."
+            )
+            digest_input = {
+                "project_path": canonical_proj,
+                "project_id": project_id,
+                "home": str(home),
+                "agent": agent,
+                "operation": operation,
+                "supported": False,
+            }
+            preview_digest = hashlib.sha256(
+                json.dumps(digest_input, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+            return (
+                project,
+                home,
+                home_source,
+                project_id,
+                {
+                    "project_path": canonical_proj,
+                    "project_id": project_id,
+                    "home": str(home),
+                    "home_source": home_source,
+                    "agent": agent,
+                    "operation": operation,
+                    "supported": False,
+                    "status": "manual",
+                    "planned_action": "unsupported",
+                    "hook_file": None,
+                    "events": [],
+                    "has_existing_config": False,
+                    "configuration_preview": "",
+                    "can_apply": False,
+                    "blocking_reason": reason,
+                    "global_config_note": "Global assistant settings are never modified.",
+                    "live_verified_note": _LIVE_VERIFIED_NOTES.get(agent, ""),
+                    "preview_digest": preview_digest,
+                    "writes": False,
+                },
+            )
+
+        rel_path = str(hooks_mod._FILES[agent])
+        target = hooks_mod._target(project, agent)
+        current_bytes: bytes | None = None
+        if target.exists():
+            if is_link_or_reparse(target) or not target.is_file():
+                current_sha = "invalid"
+            else:
+                current_bytes = target.read_bytes()
+                current_sha = hooks_mod._sha(current_bytes)
+        else:
+            current_sha = "absent"
+
+        snapshot = hooks_mod._load_snapshot(home, project_id, agent)
+        snapshot_sha = (
+            hashlib.sha256(json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+            if snapshot is not None
+            else "absent"
+        )
+
+        blocking_reason = ""
+        config_preview = ""
+        events: list[str] = []
+        status = "absent"
+        planned_action = "unchanged"
+        can_apply = False
+
+        if operation == "enable":
+            rep = hooks_mod.manage(home, project, agent, "preview", "")
+            status = str(rep.get("status", "unavailable"))
+            events = list(rep.get("events", []))
+            err = sanitize_error_text(str(rep.get("error", "")))
+            if rep.get("configuration") is not None:
+                config_preview = json.dumps(rep["configuration"], indent=2, sort_keys=True)
+            relocated = (
+                snapshot is not None
+                and current_bytes is not None
+                and hooks_mod._sha(current_bytes) == snapshot.get("written_sha256")
+                and status != "managed"
+            )
+            if relocated:
+                status = "conflict"
+                planned_action = "relocated_launcher"
+                blocking_reason = (
+                    "This hook file was written by OwlogBrain from a previous app or launcher location. "
+                    "Disable automatic handoff first to restore cleanly, then re-enable from this location."
+                )
+                can_apply = False
+            elif status == "conflict":
+                planned_action = "conflict_preserved"
+                blocking_reason = err or "Existing hook configuration has a conflict and was preserved."
+                can_apply = False
+            elif status == "managed":
+                planned_action = "unchanged"
+                can_apply = True
+            else:
+                planned_action = "merge_existing" if current_bytes is not None else "create_hook_file"
+                can_apply = True
+        else:  # disable
+            rep = hooks_mod.manage(home, project, agent, "status", "")
+            status = str(rep.get("status", "unavailable"))
+            events = list(rep.get("events", []))
+            fresh = hooks_mod._document(project, agent)
+            if current_bytes is None and snapshot is None:
+                planned_action = "already_disabled"
+                can_apply = False
+                blocking_reason = "Automatic handoff hooks are not currently installed for this assistant."
+            elif snapshot is not None:
+                if current_bytes is not None and hooks_mod._sha(current_bytes) == snapshot.get("written_sha256"):
+                    planned_action = "restore_previous_config" if snapshot.get("existed") else "delete_hook_file"
+                    can_apply = True
+                else:
+                    planned_action = "conflict_preserved"
+                    can_apply = False
+                    blocking_reason = (
+                        "The hook configuration file was modified after Owlog installed it. "
+                        "Owlog preserved your edits rather than overwriting them."
+                    )
+            elif current_bytes == hooks_mod._encode(fresh):
+                planned_action = "delete_hook_file"
+                can_apply = True
+            else:
+                planned_action = "conflict_preserved"
+                can_apply = False
+                blocking_reason = "No Owlog rollback snapshot exists for this hook file. Existing settings were preserved."
+
+        digest_input = {
+            "project_path": canonical_proj,
+            "project_id": project_id,
+            "home": str(home),
+            "agent": agent,
+            "operation": operation,
+            "supported": True,
+            "hook_file": rel_path,
+            "current_sha256": current_sha,
+            "snapshot_sha256": snapshot_sha,
+            "status": status,
+            "planned_action": planned_action,
+            "config_sha256": hashlib.sha256(config_preview.encode("utf-8")).hexdigest(),
+        }
+        preview_digest = hashlib.sha256(
+            json.dumps(digest_input, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+        payload: dict[str, Any] = {
+            "project_path": canonical_proj,
+            "project_id": project_id,
+            "home": str(home),
+            "home_source": home_source,
+            "agent": agent,
+            "operation": operation,
+            "supported": True,
+            "status": status,
+            "planned_action": planned_action,
+            "hook_file": rel_path,
+            "events": events,
+            "has_existing_config": current_bytes is not None,
+            "configuration_preview": config_preview,
+            "can_apply": can_apply,
+            "blocking_reason": blocking_reason,
+            "global_config_note": (
+                "Existing non-Owlog settings in this project file will be preserved with a rollback snapshot. "
+                "Global assistant settings are never modified."
+                if current_bytes is not None
+                else "Writes a project-local hook file only. Global assistant settings are never modified."
+            ),
+            "live_verified_note": _LIVE_VERIFIED_NOTES.get(agent, ""),
+            "preview_digest": preview_digest,
+            "writes": False,
+        }
+        return project, home, home_source, project_id, payload
+
+    def _hooks_manage_preview(self, params: dict[str, Any]) -> dict[str, Any]:
+        _check_allowed_params(params, frozenset({"project_path", "agent", "operation", "home"}))
+        _, _, _, _, payload = self._inspect_hook_manage(params)
+        return payload
+
+    def _hooks_manage_apply(self, params: dict[str, Any]) -> dict[str, Any]:
+        if not self.allow_writes:
+            raise _RpcError(ERR_METHOD_NOT_FOUND, "Write methods are disabled in read-only mode.")
+        _check_allowed_params(
+            params,
+            frozenset({"project_path", "agent", "operation", "home", "expected_preview_digest"}),
+        )
+        expected_digest = _req_str(params, "expected_preview_digest", max_len=64)
+        if not _SHA256_HEX.fullmatch(expected_digest):
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'expected_preview_digest' must be a 64-char hex digest.")
+
+        preview_params = {k: v for k, v in params.items() if k != "expected_preview_digest"}
+        project, home, home_source, project_id, preview = self._inspect_hook_manage(preview_params)
+        if preview["preview_digest"] != expected_digest:
+            raise _RpcError(
+                ERR_STALE_PREVIEW,
+                "The hook configuration changed since preview. Please review the updated preview.",
+                {"category": "stale_preview"},
+            )
+        if not preview["supported"] or not preview["can_apply"]:
+            raise OwlogError(
+                Exit.USAGE,
+                preview["blocking_reason"] or "Automatic hooks cannot be changed for this assistant in its current state.",
+            )
+
+        from owlog import hooks as hooks_mod
+
+        operation = preview["operation"]
+        hook_action = "apply" if operation == "enable" else "remove"
+        ensure_home(home)
+        report = hooks_mod.manage(home, project, preview["agent"], hook_action, "explicit")
+        writes = bool(report.get("writes"))
+        if writes:
+            audit_append(
+                home,
+                command=f"desktop-hooks-{operation}",
+                project_id=project_id,
+                record_id=None,
+                title=f"{preview['agent']}:{operation}",
+                paths=[preview["hook_file"]] if preview.get("hook_file") else [],
+                exit_code=Exit.OK,
+                actor="user",
+            )
+        return {
+            "status": str(report.get("status", "absent")),
+            "agent": preview["agent"],
+            "operation": operation,
+            "project_id": project_id,
+            "project_path": preview["project_path"],
+            "home": str(home),
+            "home_source": home_source,
+            "hook_file": preview["hook_file"],
+            "events": list(report.get("events", [])),
+            "writes": writes,
         }
 
     def _memory_list(self, params: dict[str, Any]) -> dict[str, Any]:

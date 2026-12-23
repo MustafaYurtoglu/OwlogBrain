@@ -62,6 +62,34 @@ if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))
 """
 
+CLI_BOOTSTRAPPER_SOURCE = """\"\"\"Isolated CLI entrypoint for the bundled OwlogBrain runtime.\"\"\"
+
+from pathlib import Path
+import sys
+
+_BUNDLE_ROOT = str(Path(__file__).resolve().parent)
+if _BUNDLE_ROOT not in sys.path:
+    sys.path.insert(0, _BUNDLE_ROOT)
+
+from owlog.cli import main
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
+"""
+
+POSIX_LAUNCHER_SOURCE = """#!/bin/sh
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+exec "$ROOT/python/bin/python3" -I -B -u -X utf8=1 "$ROOT/owlog_cli.py" "$@"
+"""
+
+WINDOWS_LAUNCHER_SOURCE = """@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
+"%ROOT%\\python\\python.exe" -I -B -u -X utf8=1 "%ROOT%\\owlog_cli.py" %*
+endlocal & exit /b %ERRORLEVEL%
+"""
+
 
 def _platform_key() -> str:
     if sys.platform == "darwin" and platform.machine() == "arm64":
@@ -249,21 +277,34 @@ def main() -> int:
 
     python_dest = resources_dir / "python"
     owlog_dest = resources_dir / "owlog"
+    bin_dest = resources_dir / "bin"
     worker_dest = resources_dir / "owlog_worker.py"
+    cli_dest = resources_dir / "owlog_cli.py"
 
     _make_writable_and_remove(python_dest)
     _make_writable_and_remove(owlog_dest)
+    _make_writable_and_remove(bin_dest)
     worker_dest.unlink(missing_ok=True)
+    cli_dest.unlink(missing_ok=True)
 
     stats = _audit_and_extract_tar(cache_archive, resources_dir)
 
-    # Copy pure-Python owlog package (no __pycache__ or .pyc) and write bootstrapper
+    # Copy pure-Python owlog package (no __pycache__ or .pyc) and write bootstrappers + launcher
     shutil.copytree(
         repo_root / "owlog",
         owlog_dest,
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
     )
     worker_dest.write_text(BOOTSTRAPPER_SOURCE, encoding="utf-8")
+    cli_dest.write_text(CLI_BOOTSTRAPPER_SOURCE, encoding="utf-8")
+    bin_dest.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        (bin_dest / "owlog.cmd").write_text(WINDOWS_LAUNCHER_SOURCE, encoding="utf-8", newline="\r\n")
+    else:
+        launcher = bin_dest / "owlog"
+        launcher.write_text(POSIX_LAUNCHER_SOURCE, encoding="utf-8", newline="\n")
+        os.chmod(launcher, 0o755)
+        os.chmod(bin_dest, 0o755)
 
     # Keep staged owlog package and bootstrapper owner-writable for Tauri rebuilds;
     # runtime execution uses `python -I -B` so no bytecode is ever written into resources.
@@ -273,6 +314,7 @@ def main() -> int:
                 os.chmod(Path(root) / fname, 0o644)
             os.chmod(root, 0o755)
         os.chmod(worker_dest, 0o644)
+        os.chmod(cli_dest, 0o644)
 
     python_bin = resources_dir / str(spec["python_relpath"])
     probe_info = _verify_staged_runtime(python_bin, resources_dir)

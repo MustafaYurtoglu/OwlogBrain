@@ -69,6 +69,29 @@ export interface ProjectsListResult {
   writes: boolean;
 }
 
+export interface InstructionFileStatus {
+  filename: string;
+  state: string;
+  status: string;
+  needs_repair: boolean;
+  has_user_content: boolean;
+  user_content_excerpt: string;
+  backup_available: boolean;
+  shared_readers: string[];
+}
+
+export interface AgentHookStatus {
+  agent: string;
+  supported: boolean;
+  mode: "automatic" | "manual" | string;
+  status: string;
+  path: string | null;
+  events: string[];
+  rollback_available: boolean;
+  error: string;
+  live_verified_note: string;
+}
+
 export interface ProjectAgentsResult {
   project_path: string | null;
   project_id: string | null;
@@ -78,9 +101,113 @@ export interface ProjectAgentsResult {
   gemini_md?: string;
   hooks: string;
   launcher_state: string;
+  instruction_files?: InstructionFileStatus[];
+  hook_statuses?: AgentHookStatus[];
   executed: boolean;
   writes: boolean;
   agents: DetectedAgent[];
+}
+
+export type AgentIntegrationOperation = "connect" | "repair" | "disconnect" | "rollback";
+export type HookManageOperation = "enable" | "disable";
+
+export interface AgentIntegrationFilePlan {
+  filename: string;
+  current_state: string;
+  current_status: string;
+  planned_action: string;
+  has_user_content: boolean;
+  user_content_excerpt: string;
+  backup_available: boolean;
+  shared_readers: string[];
+  other_affected_hosts: string[];
+}
+
+export interface SharedInstructionImpact {
+  is_shared: boolean;
+  affected_files: string[];
+  affected_hosts: string[];
+  other_hosts: string[];
+  requires_shared_confirmation: boolean;
+  warning: string;
+}
+
+export interface AgentIntegrationPreview {
+  project_path: string;
+  project_id: string;
+  home: string;
+  home_source: string;
+  agent: string;
+  operation: AgentIntegrationOperation;
+  merge: boolean;
+  launcher_state: string;
+  managed_region_chars: number;
+  managed_region_preview: string;
+  files: AgentIntegrationFilePlan[];
+  shared_impact: SharedInstructionImpact;
+  needs_merge_opt_in: boolean;
+  can_apply: boolean;
+  blocking_reason: string;
+  enrollment_note: string;
+  live_verified_note: string;
+  preview_digest: string;
+  approval_token: string | null;
+  approval_expires_in_secs: number | null;
+  writes: boolean;
+}
+
+export interface AgentIntegrationOutcome {
+  filename: string;
+  outcome: string;
+}
+
+export interface AgentIntegrationResult {
+  status: string;
+  agent: string;
+  operation: AgentIntegrationOperation;
+  project_id: string;
+  project_path: string;
+  home: string;
+  home_source: string;
+  results: AgentIntegrationOutcome[];
+  writes: boolean;
+}
+
+export interface HookChangePreview {
+  project_path: string;
+  project_id: string;
+  home: string;
+  home_source: string;
+  agent: string;
+  operation: HookManageOperation;
+  supported: boolean;
+  status: string;
+  planned_action: string;
+  hook_file: string | null;
+  events: string[];
+  has_existing_config: boolean;
+  configuration_preview: string;
+  can_apply: boolean;
+  blocking_reason: string;
+  global_config_note: string;
+  live_verified_note: string;
+  preview_digest: string;
+  approval_token: string | null;
+  approval_expires_in_secs: number | null;
+  writes: boolean;
+}
+
+export interface HookChangeResult {
+  status: string;
+  agent: string;
+  operation: HookManageOperation;
+  project_id: string;
+  project_path: string;
+  home: string;
+  home_source: string;
+  hook_file: string | null;
+  events: string[];
+  writes: boolean;
 }
 
 export interface MemoryRecordItem {

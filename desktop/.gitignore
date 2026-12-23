@@ -10,7 +10,9 @@ src-tauri/gen/
 runtime-cache/
 src-tauri/resources/python/
 src-tauri/resources/owlog/
+src-tauri/resources/bin/
 src-tauri/resources/owlog_worker.py
+src-tauri/resources/owlog_cli.py
 src-tauri/resources/RUNTIME_MANIFEST.json
 
 # OS noise
