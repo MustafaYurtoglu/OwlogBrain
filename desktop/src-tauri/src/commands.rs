@@ -835,9 +835,15 @@ pub fn restart_engine(
     supervisor: State<'_, WorkerSupervisor>,
     approvals: State<'_, ApprovalManager>,
 ) -> Result<DesktopSnapshot, WorkerError> {
+    let _guard = approvals.mutation_guard()?;
     approvals.clear_all();
     supervisor.restart()?;
     collect_snapshot(&supervisor)
+}
+
+#[tauri::command]
+pub fn cancel_online_operation(supervisor: State<'_, WorkerSupervisor>) -> bool {
+    supervisor.cancel_active_online()
 }
 
 #[tauri::command]
@@ -1014,6 +1020,7 @@ pub fn run_offline_discovery(
     project_path: String,
     task: String,
     categories: Vec<String>,
+    profile: Option<String>,
 ) -> Result<OfflineDiscoveryResult, WorkerError> {
     let valid_path = validate_project_path(&project_path)?;
     let trimmed = task.trim();
@@ -1025,6 +1032,7 @@ pub fn run_offline_discovery(
             vec![],
         ));
     }
+    let clean_profile = validate_discovery_profile(profile.as_deref())?;
     for cat in &categories {
         if !matches!(cat.as_str(), "skills" | "mcp" | "repos") {
             return Err(WorkerError::new(
@@ -1041,7 +1049,7 @@ pub fn run_offline_discovery(
             "project_path": valid_path,
             "task": trimmed,
             "categories": categories,
-            "profile": "quick",
+            "profile": clean_profile,
         }),
         DEFAULT_TIMEOUT,
     )?;
@@ -2136,5 +2144,608 @@ pub fn confirm_hook_change(
             "expected_preview_digest": preview_digest.trim(),
         }),
         DEFAULT_TIMEOUT,
+    )
+}
+
+const ONLINE_DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(40);
+
+fn validate_discovery_profile(raw: Option<&str>) -> Result<String, WorkerError> {
+    let profile = raw.unwrap_or("quick").trim();
+    if matches!(profile, "quick" | "standard" | "deep") {
+        return Ok(profile.to_string());
+    }
+    Err(WorkerError::new(
+        "INVALID_PROFILE",
+        "Unsupported discovery profile.",
+        "Choose Quick, Standard, or Deep.",
+        vec![],
+    ))
+}
+
+fn validate_discovery_categories(categories: &[String]) -> Result<Vec<String>, WorkerError> {
+    let mut cleaned = Vec::new();
+    for cat in categories {
+        let trimmed = cat.trim();
+        if !matches!(trimmed, "skills" | "mcp" | "repos") {
+            return Err(WorkerError::new(
+                "INVALID_CATEGORY",
+                "Unsupported discovery category.",
+                "Choose Skills, MCP, or Repositories.",
+                vec![],
+            ));
+        }
+        if !cleaned.iter().any(|existing| existing == trimmed) {
+            cleaned.push(trimmed.to_string());
+        }
+    }
+    Ok(cleaned)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutboundServiceNotice {
+    pub host: String,
+    pub category: String,
+    pub purpose: String,
+    pub transmitted_terms: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryBudgetInfo {
+    pub requests: u64,
+    pub response_bytes: u64,
+    pub seconds: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawOnlineDiscoveryPreview {
+    project_path: String,
+    #[allow(dead_code)]
+    home: String,
+    #[allow(dead_code)]
+    home_source: String,
+    online_needed: bool,
+    abstention_reason: String,
+    task_class: String,
+    profile: String,
+    categories: Vec<String>,
+    stack: Vec<String>,
+    existing: Vec<String>,
+    memory: Vec<String>,
+    needs: Vec<String>,
+    skipped: HashMap<String, String>,
+    services: Vec<OutboundServiceNotice>,
+    transmitted_terms: HashMap<String, Vec<String>>,
+    reasons: Vec<String>,
+    never_transmitted: Vec<String>,
+    budget: DiscoveryBudgetInfo,
+    plan_digest: String,
+    writes: bool,
+    network: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OnlineDiscoveryPreview {
+    pub project_path: String,
+    pub online_needed: bool,
+    pub abstention_reason: String,
+    pub task_class: String,
+    pub profile: String,
+    pub categories: Vec<String>,
+    pub stack: Vec<String>,
+    pub existing: Vec<String>,
+    pub memory: Vec<String>,
+    pub needs: Vec<String>,
+    pub skipped: HashMap<String, String>,
+    pub services: Vec<OutboundServiceNotice>,
+    pub transmitted_terms: HashMap<String, Vec<String>>,
+    pub reasons: Vec<String>,
+    pub never_transmitted: Vec<String>,
+    pub budget: DiscoveryBudgetInfo,
+    pub plan_digest: String,
+    pub consent_token: Option<String>,
+    pub consent_expires_in_secs: Option<u64>,
+    pub writes: bool,
+    pub network: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawOnlineDiscoveryResult {
+    #[allow(dead_code)]
+    home: String,
+    #[allow(dead_code)]
+    home_source: String,
+    project_path: String,
+    online: bool,
+    rate_limited: bool,
+    report: Value,
+    text: String,
+    writes: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OnlineDiscoveryResult {
+    pub project_path: String,
+    pub online: bool,
+    pub rate_limited: bool,
+    pub report: Value,
+    pub text: String,
+    pub writes: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpAgentOverview {
+    pub agent: String,
+    pub support: String,
+    pub source: String,
+    pub version_observed: String,
+    pub project_path: String,
+    pub global_path: String,
+    pub project_servers: Vec<String>,
+    pub global_servers: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpOverviewResult {
+    pub project_path: String,
+    pub agents: Vec<McpAgentOverview>,
+    pub network: String,
+    pub writes: bool,
+    pub executed: bool,
+    pub credentials_exposed: bool,
+    pub security_note: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMcpInspectPreview {
+    project_path: String,
+    identifier: String,
+    agent: String,
+    services: Vec<OutboundServiceNotice>,
+    never_transmitted: Vec<String>,
+    plan_digest: String,
+    writes: bool,
+    executed: bool,
+    network: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct McpInspectPreview {
+    pub project_path: String,
+    pub identifier: String,
+    pub agent: String,
+    pub services: Vec<OutboundServiceNotice>,
+    pub never_transmitted: Vec<String>,
+    pub plan_digest: String,
+    pub consent_token: String,
+    pub consent_expires_in_secs: u64,
+    pub writes: bool,
+    pub executed: bool,
+    pub network: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpInspectResult {
+    pub project_path: String,
+    pub identifier: String,
+    pub agent: String,
+    pub found: bool,
+    pub record: Option<Value>,
+    pub diff: Value,
+    pub errors: Vec<String>,
+    pub rate_limited: bool,
+    pub writes: bool,
+    pub executed: bool,
+    pub network: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRepoInspectPreview {
+    identifiers: Vec<String>,
+    compare: bool,
+    services: Vec<OutboundServiceNotice>,
+    never_transmitted: Vec<String>,
+    plan_digest: String,
+    writes: bool,
+    executed: bool,
+    network: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RepoInspectPreview {
+    pub identifiers: Vec<String>,
+    pub compare: bool,
+    pub services: Vec<OutboundServiceNotice>,
+    pub never_transmitted: Vec<String>,
+    pub plan_digest: String,
+    pub consent_token: String,
+    pub consent_expires_in_secs: u64,
+    pub writes: bool,
+    pub executed: bool,
+    pub network: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepoInspectResult {
+    pub identifiers: Vec<String>,
+    pub compare: bool,
+    pub report: Value,
+    pub text: String,
+    pub rate_limited: bool,
+    pub writes: bool,
+    pub executed: bool,
+    pub network: String,
+}
+
+#[tauri::command]
+pub fn preview_online_discovery(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    project_path: String,
+    task: String,
+    categories: Vec<String>,
+    profile: Option<String>,
+) -> Result<OnlineDiscoveryPreview, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let trimmed = task.trim();
+    if trimmed.is_empty() || trimmed.len() > 2000 {
+        return Err(WorkerError::new(
+            "INVALID_TASK",
+            "Discovery task must be between 1 and 2,000 characters.",
+            "Describe what you are working on before previewing online search.",
+            vec![],
+        ));
+    }
+    let clean_profile = validate_discovery_profile(profile.as_deref())?;
+    let clean_cats = validate_discovery_categories(&categories)?;
+
+    let raw: RawOnlineDiscoveryPreview = supervisor.call_typed(
+        "discover.online.preview",
+        json!({
+            "project_path": valid_path,
+            "task": trimmed,
+            "categories": clean_cats,
+            "profile": clean_profile,
+        }),
+        DEFAULT_TIMEOUT,
+    )?;
+
+    let (consent_token, consent_expires_in_secs) = if raw.online_needed {
+        let params_digest = ApprovalManager::params_digest(
+            "discover.online.v1",
+            &json!({
+                "task": trimmed,
+                "categories": clean_cats,
+                "profile": raw.profile,
+            }),
+        );
+        let (tok, ttl) = approvals.issue(
+            "discover.online.execute",
+            &raw.project_path,
+            "online-discover",
+            &params_digest,
+            &raw.plan_digest,
+        )?;
+        (Some(tok), Some(ttl))
+    } else {
+        (None, None)
+    };
+
+    Ok(OnlineDiscoveryPreview {
+        project_path: raw.project_path,
+        online_needed: raw.online_needed,
+        abstention_reason: raw.abstention_reason,
+        task_class: raw.task_class,
+        profile: raw.profile,
+        categories: raw.categories,
+        stack: raw.stack,
+        existing: raw.existing,
+        memory: raw.memory,
+        needs: raw.needs,
+        skipped: raw.skipped,
+        services: raw.services,
+        transmitted_terms: raw.transmitted_terms,
+        reasons: raw.reasons,
+        never_transmitted: raw.never_transmitted,
+        budget: raw.budget,
+        plan_digest: raw.plan_digest,
+        consent_token,
+        consent_expires_in_secs,
+        writes: raw.writes,
+        network: raw.network,
+    })
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn run_online_discovery(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    consent_token: String,
+    project_path: String,
+    task: String,
+    categories: Vec<String>,
+    profile: Option<String>,
+    plan_digest: String,
+) -> Result<OnlineDiscoveryResult, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let trimmed = task.trim();
+    if trimmed.is_empty() || trimmed.len() > 2000 {
+        return Err(WorkerError::new(
+            "INVALID_TASK",
+            "Discovery task must be between 1 and 2,000 characters.",
+            "Enter a task description.",
+            vec![],
+        ));
+    }
+    let clean_profile = validate_discovery_profile(profile.as_deref())?;
+    let clean_cats = validate_discovery_categories(&categories)?;
+
+    let params_digest = ApprovalManager::params_digest(
+        "discover.online.v1",
+        &json!({
+            "task": trimmed,
+            "categories": clean_cats,
+            "profile": clean_profile,
+        }),
+    );
+
+    approvals.consume(
+        &consent_token,
+        "discover.online.execute",
+        &valid_path,
+        "online-discover",
+        &params_digest,
+        plan_digest.trim(),
+    )?;
+
+    let raw: RawOnlineDiscoveryResult = supervisor.call_typed_cancellable(
+        "discover.online.execute",
+        json!({
+            "project_path": valid_path,
+            "task": trimmed,
+            "categories": clean_cats,
+            "profile": clean_profile,
+            "expected_plan_digest": plan_digest.trim(),
+        }),
+        ONLINE_DISCOVERY_TIMEOUT,
+    )?;
+
+    Ok(OnlineDiscoveryResult {
+        project_path: raw.project_path,
+        online: raw.online,
+        rate_limited: raw.rate_limited,
+        report: raw.report,
+        text: raw.text,
+        writes: raw.writes,
+    })
+}
+
+#[tauri::command]
+pub fn get_mcp_overview(
+    supervisor: State<'_, WorkerSupervisor>,
+    project_path: String,
+) -> Result<McpOverviewResult, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    supervisor.call_typed(
+        "mcp.status",
+        json!({ "project_path": valid_path }),
+        DEFAULT_TIMEOUT,
+    )
+}
+
+#[tauri::command]
+pub fn preview_mcp_inspect(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    project_path: String,
+    identifier: String,
+    agent: String,
+) -> Result<McpInspectPreview, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let valid_agent = validate_integration_agent(&agent)?;
+    let clean_id = identifier.trim();
+    if clean_id.is_empty() || clean_id.len() > 200 {
+        return Err(WorkerError::new(
+            "INVALID_IDENTIFIER",
+            "Enter a valid official MCP server identifier.",
+            "Example: io.github.modelcontextprotocol/server-postgres",
+            vec![],
+        ));
+    }
+
+    let raw: RawMcpInspectPreview = supervisor.call_typed(
+        "mcp.inspect.preview",
+        json!({
+            "project_path": valid_path,
+            "identifier": clean_id,
+            "agent": valid_agent,
+        }),
+        DEFAULT_TIMEOUT,
+    )?;
+
+    let params_digest = ApprovalManager::params_digest(
+        "mcp.inspect.v1",
+        &json!({
+            "identifier": raw.identifier,
+            "agent": raw.agent,
+        }),
+    );
+    let (tok, ttl) = approvals.issue(
+        "mcp.inspect.execute",
+        &raw.project_path,
+        "online-mcp",
+        &params_digest,
+        &raw.plan_digest,
+    )?;
+
+    Ok(McpInspectPreview {
+        project_path: raw.project_path,
+        identifier: raw.identifier,
+        agent: raw.agent,
+        services: raw.services,
+        never_transmitted: raw.never_transmitted,
+        plan_digest: raw.plan_digest,
+        consent_token: tok,
+        consent_expires_in_secs: ttl,
+        writes: raw.writes,
+        executed: raw.executed,
+        network: raw.network,
+    })
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn run_mcp_inspect(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    consent_token: String,
+    project_path: String,
+    identifier: String,
+    agent: String,
+    plan_digest: String,
+) -> Result<McpInspectResult, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let valid_agent = validate_integration_agent(&agent)?;
+    let clean_id = identifier.trim();
+
+    let params_digest = ApprovalManager::params_digest(
+        "mcp.inspect.v1",
+        &json!({
+            "identifier": clean_id,
+            "agent": valid_agent,
+        }),
+    );
+
+    approvals.consume(
+        &consent_token,
+        "mcp.inspect.execute",
+        &valid_path,
+        "online-mcp",
+        &params_digest,
+        plan_digest.trim(),
+    )?;
+
+    supervisor.call_typed_cancellable(
+        "mcp.inspect.execute",
+        json!({
+            "project_path": valid_path,
+            "identifier": clean_id,
+            "agent": valid_agent,
+            "expected_plan_digest": plan_digest.trim(),
+        }),
+        ONLINE_DISCOVERY_TIMEOUT,
+    )
+}
+
+#[tauri::command]
+pub fn preview_repo_inspect(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    identifiers: Vec<String>,
+    compare: bool,
+) -> Result<RepoInspectPreview, WorkerError> {
+    let cleaned: Vec<String> = identifiers
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if cleaned.is_empty() || cleaned.len() > 4 {
+        return Err(WorkerError::new(
+            "INVALID_REPOSITORIES",
+            "Enter 1 repository to inspect or 2 to 4 repositories to compare.",
+            "Use owner/repository format (e.g. facebook/react).",
+            vec![],
+        ));
+    }
+
+    let raw: RawRepoInspectPreview = supervisor.call_typed(
+        "repos.inspect.preview",
+        json!({
+            "identifiers": cleaned,
+            "compare": compare,
+        }),
+        DEFAULT_TIMEOUT,
+    )?;
+
+    let params_digest = ApprovalManager::params_digest(
+        "repos.inspect.v1",
+        &json!({
+            "identifiers": raw.identifiers,
+            "compare": raw.compare,
+        }),
+    );
+    let (tok, ttl) = approvals.issue(
+        "repos.inspect.execute",
+        "public-github",
+        "online-repos",
+        &params_digest,
+        &raw.plan_digest,
+    )?;
+
+    Ok(RepoInspectPreview {
+        identifiers: raw.identifiers,
+        compare: raw.compare,
+        services: raw.services,
+        never_transmitted: raw.never_transmitted,
+        plan_digest: raw.plan_digest,
+        consent_token: tok,
+        consent_expires_in_secs: ttl,
+        writes: raw.writes,
+        executed: raw.executed,
+        network: raw.network,
+    })
+}
+
+#[tauri::command]
+pub fn run_repo_inspect(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    consent_token: String,
+    identifiers: Vec<String>,
+    compare: bool,
+    plan_digest: String,
+) -> Result<RepoInspectResult, WorkerError> {
+    let cleaned: Vec<String> = identifiers
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let params_digest = ApprovalManager::params_digest(
+        "repos.inspect.v1",
+        &json!({
+            "identifiers": cleaned,
+            "compare": compare,
+        }),
+    );
+
+    approvals.consume(
+        &consent_token,
+        "repos.inspect.execute",
+        "public-github",
+        "online-repos",
+        &params_digest,
+        plan_digest.trim(),
+    )?;
+
+    supervisor.call_typed_cancellable(
+        "repos.inspect.execute",
+        json!({
+            "identifiers": cleaned,
+            "compare": compare,
+            "expected_plan_digest": plan_digest.trim(),
+        }),
+        ONLINE_DISCOVERY_TIMEOUT,
     )
 }

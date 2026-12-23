@@ -160,6 +160,10 @@ _ALLOWED_METHODS: tuple[str, ...] = (
     "checkpoint.resume",
     "checkpoint.save.preview",
     "discover.offline",
+    "discover.online.preview",
+    "mcp.status",
+    "mcp.inspect.preview",
+    "repos.inspect.preview",
 )
 
 _WRITE_METHODS: tuple[str, ...] = (
@@ -168,6 +172,12 @@ _WRITE_METHODS: tuple[str, ...] = (
     "checkpoint.save.apply",
     "agents.integration.apply",
     "hooks.manage.apply",
+)
+
+_ONLINE_METHODS: tuple[str, ...] = (
+    "discover.online.execute",
+    "mcp.inspect.execute",
+    "repos.inspect.execute",
 )
 
 _SUPPORTED_INTEGRATION_AGENTS: tuple[str, ...] = (
@@ -521,8 +531,16 @@ class RpcServer:
     allowlisted two-phase write methods with preview-digest revalidation are enabled.
     """
 
-    def __init__(self, *, allow_writes: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        allow_writes: bool = False,
+        allow_online: bool = False,
+        online_transport: Any = None,
+    ) -> None:
         self.allow_writes = bool(allow_writes)
+        self.allow_online = bool(allow_online)
+        self._online_transport = online_transport
         self.initialized = False
         self.negotiated_protocol = PROTOCOL_VERSION
         self.client_info: dict[str, str] | None = None
@@ -548,6 +566,10 @@ class RpcServer:
             "checkpoint.resume": self._checkpoint_resume,
             "checkpoint.save.preview": self._checkpoint_save_preview,
             "discover.offline": self._discover_offline,
+            "discover.online.preview": self._discover_online_preview,
+            "mcp.status": self._mcp_status,
+            "mcp.inspect.preview": self._mcp_inspect_preview,
+            "repos.inspect.preview": self._repos_inspect_preview,
         }
         if self.allow_writes:
             self._handlers["project.enroll.apply"] = self._project_enroll_apply
@@ -555,11 +577,18 @@ class RpcServer:
             self._handlers["checkpoint.save.apply"] = self._checkpoint_save_apply
             self._handlers["agents.integration.apply"] = self._agents_integration_apply
             self._handlers["hooks.manage.apply"] = self._hooks_manage_apply
+        if self.allow_online:
+            self._handlers["discover.online.execute"] = self._discover_online_execute
+            self._handlers["mcp.inspect.execute"] = self._mcp_inspect_execute
+            self._handlers["repos.inspect.execute"] = self._repos_inspect_execute
 
     def _active_methods(self) -> list[str]:
+        methods = list(_ALLOWED_METHODS)
         if self.allow_writes:
-            return [*_ALLOWED_METHODS, *_WRITE_METHODS]
-        return list(_ALLOWED_METHODS)
+            methods.extend(_WRITE_METHODS)
+        if self.allow_online:
+            methods.extend(_ONLINE_METHODS)
+        return methods
 
     def _mode_label(self) -> str:
         return "approved-writes" if self.allow_writes else "read-only"
@@ -700,9 +729,9 @@ class RpcServer:
             "max_response_bytes": MAX_RESPONSE_BYTES,
             "methods": self._active_methods(),
             "mode": self._mode_label(),
-            "offline_only": True,
+            "offline_only": not self.allow_online,
             "writes": self.allow_writes,
-            "online_discovery": False,
+            "online_discovery": self.allow_online,
             "skill_install": False,
             "agent_config_writes": False,
             "listening_network_ports": False,
@@ -2788,15 +2817,379 @@ class RpcServer:
             "writes": False,
         }
 
+    def _parse_discover_categories(self, params: dict[str, Any]) -> tuple[str, ...]:
+        raw_cats = params.get("categories")
+        if raw_cats is None:
+            return ()
+        if not isinstance(raw_cats, list) or not all(isinstance(c, str) for c in raw_cats):
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'categories' must be an array of strings.")
+        if any(c not in unified.CATEGORIES for c in raw_cats):
+            raise _RpcError(ERR_INVALID_PARAMS, "Categories must be skills, mcp, or repos.")
+        return tuple(dict.fromkeys(raw_cats))
+
+    def _inspect_online_discovery_plan(
+        self,
+        params: dict[str, Any],
+    ) -> tuple[Path, Path, str, str, tuple[str, ...], str, str, dict[str, Any]]:
+        project = _resolve_project_dir(_req_str(params, "project_path"))
+        assert project is not None
+        home, home_source = _resolve_read_home(_opt_str(params, "home"), project)
+        task = _req_str(params, "task", max_len=2000)
+        profile = _opt_str(params, "profile", max_len=32) or "quick"
+        if profile not in unified.PROFILES:
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'profile' must be quick, standard, or deep.")
+        categories = self._parse_discover_categories(params)
+        agent = _opt_str(params, "agent", max_len=32, allow_empty=True) or ""
+
+        plan = unified.preview_online_plan(
+            home,
+            project,
+            task=task,
+            categories=categories,
+            profile=profile,
+            agent=agent,
+        )
+        canonical_proj = canonical_project_path(project)
+        digest_input = {
+            "project_path": canonical_proj,
+            "profile": profile,
+            "categories": list(categories) if categories else list(unified.CATEGORIES),
+            "agent": agent,
+            "online_needed": plan["online_needed"],
+            "services": plan["services"],
+            "transmitted_terms": plan["transmitted_terms"],
+        }
+        plan_digest = hashlib.sha256(
+            json.dumps(digest_input, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        payload = {
+            **plan,
+            "project_path": canonical_proj,
+            "home": str(home),
+            "home_source": home_source,
+            "plan_digest": plan_digest,
+        }
+        return project, home, home_source, task, categories, profile, agent, payload
+
+    def _discover_online_preview(self, params: dict[str, Any]) -> dict[str, Any]:
+        _check_allowed_params(
+            params,
+            frozenset({"project_path", "home", "task", "categories", "profile", "agent"}),
+        )
+        _, _, _, _, _, _, _, payload = self._inspect_online_discovery_plan(params)
+        return payload
+
+    def _discover_online_execute(self, params: dict[str, Any]) -> dict[str, Any]:
+        if not self.allow_online:
+            raise _RpcError(ERR_METHOD_NOT_FOUND, "Online discovery is disabled in offline-only mode.")
+        _check_allowed_params(
+            params,
+            frozenset(
+                {"project_path", "home", "task", "categories", "profile", "agent", "expected_plan_digest"}
+            ),
+        )
+        expected_digest = _req_str(params, "expected_plan_digest", max_len=64)
+        if not _SHA256_HEX.fullmatch(expected_digest):
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'expected_plan_digest' must be a 64-char hex digest.")
+
+        preview_params = {k: v for k, v in params.items() if k != "expected_plan_digest"}
+        project, home, home_source, task, categories, profile, agent, plan = self._inspect_online_discovery_plan(
+            preview_params
+        )
+        if plan["plan_digest"] != expected_digest:
+            raise _RpcError(
+                ERR_STALE_PREVIEW,
+                "The discovery plan changed since consent preview. Please review and approve the updated plan.",
+                {"category": "stale_preview"},
+            )
+
+        if not plan["online_needed"]:
+            report = unified.analyze(
+                home,
+                project,
+                task=task,
+                online=False,
+                categories=categories,
+                profile=profile,
+                agent=agent,
+            )
+            rendered = unified.render(report)
+            return {
+                "home": str(home),
+                "home_source": home_source,
+                "project_path": plan["project_path"],
+                "online": False,
+                "rate_limited": False,
+                "report": report,
+                "text": rendered,
+                "writes": False,
+            }
+
+        report = unified.analyze(
+            home,
+            project,
+            task=task,
+            online=True,
+            categories=categories,
+            profile=profile,
+            agent=agent,
+            transport=self._online_transport,
+        )
+        rendered = unified.render(report)
+        warnings = [str(w) for w in report.get("warnings", [])]
+        rate_limited = any("rate limit" in w.casefold() for w in warnings)
+        return {
+            "home": str(home),
+            "home_source": home_source,
+            "project_path": plan["project_path"],
+            "online": True,
+            "rate_limited": rate_limited,
+            "report": report,
+            "text": rendered,
+            "writes": False,
+        }
+
+    def _mcp_status(self, params: dict[str, Any]) -> dict[str, Any]:
+        from owlog import mcp as mcp_mod
+
+        _check_allowed_params(params, frozenset({"project_path", "agent"}))
+        project = _resolve_project_dir(_req_str(params, "project_path"))
+        assert project is not None
+        single_agent = _opt_str(params, "agent", max_len=32)
+        if single_agent is not None:
+            mcp_mod._agent(single_agent)
+            agent_list = (single_agent,)
+        else:
+            agent_list = ("antigravity", "gemini", "codex", "claude", "grok", "codex-desktop")
+
+        items = []
+        for host in agent_list:
+            row = mcp_mod.status(project, host)
+            items.append(
+                {
+                    "agent": row["agent"],
+                    "support": row["support"],
+                    "source": sanitize_error_text(str(row["source"])),
+                    "version_observed": row["version_observed"],
+                    "project_path": row["project_path"],
+                    "global_path": row["global_path"],
+                    "project_servers": list(row["project_servers"]),
+                    "global_servers": list(row["global_servers"]),
+                    "notes": [sanitize_error_text(str(n)) for n in row["notes"]],
+                }
+            )
+        return {
+            "project_path": canonical_project_path(project),
+            "agents": items,
+            "network": "disabled",
+            "writes": False,
+            "executed": False,
+            "credentials_exposed": False,
+            "security_note": (
+                "Read-only MCP inspection: server names only; environment values and credentials are never read or displayed. "
+                "OwlogBrain never writes MCP configs or starts MCP servers."
+            ),
+        }
+
+    def _inspect_mcp_plan(self, params: dict[str, Any]) -> tuple[Path, str, str, dict[str, Any]]:
+        from owlog import mcp as mcp_mod
+
+        project = _resolve_project_dir(_req_str(params, "project_path"))
+        assert project is not None
+        identifier = mcp_mod._identifier(_req_str(params, "identifier", max_len=200))
+        agent = _opt_str(params, "agent", max_len=32) or "antigravity"
+        mcp_mod._agent(agent)
+
+        canonical_proj = canonical_project_path(project)
+        digest_input = {
+            "project_path": canonical_proj,
+            "identifier": identifier,
+            "agent": agent,
+            "host": mcp_mod.REGISTRY_HOST,
+        }
+        plan_digest = hashlib.sha256(
+            json.dumps(digest_input, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        payload = {
+            "project_path": canonical_proj,
+            "identifier": identifier,
+            "agent": agent,
+            "services": [
+                {
+                    "host": mcp_mod.REGISTRY_HOST,
+                    "category": "mcp",
+                    "purpose": f"Read-only official MCP Registry /v0.1 metadata lookup for '{identifier}'",
+                    "transmitted_terms": [identifier],
+                }
+            ],
+            "never_transmitted": [
+                "Raw project files or source code",
+                "Local MCP configuration files or credentials",
+                "Project or global memory notes",
+                "Private local paths",
+            ],
+            "plan_digest": plan_digest,
+            "writes": False,
+            "executed": False,
+            "network": "disabled",
+        }
+        return project, identifier, agent, payload
+
+    def _mcp_inspect_preview(self, params: dict[str, Any]) -> dict[str, Any]:
+        _check_allowed_params(params, frozenset({"project_path", "identifier", "agent"}))
+        _, _, _, payload = self._inspect_mcp_plan(params)
+        return payload
+
+    def _mcp_inspect_execute(self, params: dict[str, Any]) -> dict[str, Any]:
+        if not self.allow_online:
+            raise _RpcError(ERR_METHOD_NOT_FOUND, "Online MCP metadata lookup is disabled in offline-only mode.")
+        from owlog import mcp as mcp_mod
+
+        _check_allowed_params(params, frozenset({"project_path", "identifier", "agent", "expected_plan_digest"}))
+        expected_digest = _req_str(params, "expected_plan_digest", max_len=64)
+        if not _SHA256_HEX.fullmatch(expected_digest):
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'expected_plan_digest' must be a 64-char hex digest.")
+        preview_params = {k: v for k, v in params.items() if k != "expected_plan_digest"}
+        project, identifier, agent, plan = self._inspect_mcp_plan(preview_params)
+        if plan["plan_digest"] != expected_digest:
+            raise _RpcError(
+                ERR_STALE_PREVIEW,
+                "MCP inspection parameters changed since consent preview.",
+                {"category": "stale_preview"},
+            )
+        base_getter = self._online_transport or mcp_mod._registry_get
+        cached: dict[str, tuple[int, dict[str, str], bytes]] = {}
+
+        def _single_get(url: str) -> tuple[int, dict[str, str], bytes]:
+            if url not in cached:
+                cached[url] = base_getter(url)
+            return cached[url]
+
+        inspected = mcp_mod.inspect_server(identifier, online=True, transport=_single_get)
+        proposal = mcp_mod.diff(project, agent, identifier, online=True, transport=_single_get)
+        errors = [sanitize_error_text(str(e)) for e in inspected.get("errors", [])]
+        rate_limited = any("429" in e or "rate limit" in e.casefold() for e in errors)
+        return {
+            "project_path": plan["project_path"],
+            "identifier": identifier,
+            "agent": agent,
+            "found": bool(inspected.get("found")),
+            "record": inspected.get("record"),
+            "diff": proposal,
+            "errors": errors,
+            "rate_limited": rate_limited,
+            "writes": False,
+            "executed": False,
+            "network": "enabled",
+        }
+
+    def _inspect_repos_plan(self, params: dict[str, Any]) -> tuple[list[str], bool, dict[str, Any]]:
+        from owlog import repos as repos_mod
+
+        raw_ids = params.get("identifiers")
+        if not isinstance(raw_ids, list) or not all(isinstance(x, str) for x in raw_ids):
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'identifiers' must be an array of owner/repo strings.")
+        compare = _opt_bool(params, "compare", default=len(raw_ids) > 1)
+        count = len(raw_ids)
+        if (compare and not 2 <= count <= 4) or (not compare and count != 1):
+            raise OwlogError(Exit.USAGE, "Inspect takes one public repository. Compare takes two to four.")
+        cleaned = [repos_mod._identity(item.strip()) for item in raw_ids]
+        if not all(cleaned) or len(set(c.casefold() for c in cleaned if c)) != count:
+            raise OwlogError(Exit.USAGE, "Provide distinct public GitHub repository identifiers as owner/repository.")
+        identifiers = [str(c) for c in cleaned]
+        digest_input = {
+            "identifiers": identifiers,
+            "compare": compare,
+            "host": "api.github.com",
+        }
+        plan_digest = hashlib.sha256(
+            json.dumps(digest_input, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        payload = {
+            "identifiers": identifiers,
+            "compare": compare,
+            "services": [
+                {
+                    "host": "api.github.com",
+                    "category": "repos",
+                    "purpose": (
+                        f"Read-only public GitHub metadata comparison for {', '.join(identifiers)}"
+                        if compare
+                        else f"Read-only public GitHub metadata inspection for {identifiers[0]}"
+                    ),
+                    "transmitted_terms": identifiers,
+                }
+            ],
+            "never_transmitted": [
+                "Raw project files or source code",
+                "Project or global memory notes",
+                "Private local paths or credentials",
+            ],
+            "plan_digest": plan_digest,
+            "writes": False,
+            "executed": False,
+            "network": "disabled",
+        }
+        return identifiers, compare, payload
+
+    def _repos_inspect_preview(self, params: dict[str, Any]) -> dict[str, Any]:
+        _check_allowed_params(params, frozenset({"identifiers", "compare"}))
+        _, _, payload = self._inspect_repos_plan(params)
+        return payload
+
+    def _repos_inspect_execute(self, params: dict[str, Any]) -> dict[str, Any]:
+        if not self.allow_online:
+            raise _RpcError(ERR_METHOD_NOT_FOUND, "Online repository inspection is disabled in offline-only mode.")
+        from owlog import repos as repos_mod
+
+        _check_allowed_params(params, frozenset({"identifiers", "compare", "expected_plan_digest"}))
+        expected_digest = _req_str(params, "expected_plan_digest", max_len=64)
+        if not _SHA256_HEX.fullmatch(expected_digest):
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'expected_plan_digest' must be a 64-char hex digest.")
+        preview_params = {k: v for k, v in params.items() if k != "expected_plan_digest"}
+        identifiers, compare, plan = self._inspect_repos_plan(preview_params)
+        if plan["plan_digest"] != expected_digest:
+            raise _RpcError(
+                ERR_STALE_PREVIEW,
+                "Repository inspection parameters changed since consent preview.",
+                {"category": "stale_preview"},
+            )
+        repo_transport = (
+            (lambda url, **_kw: self._online_transport(url))
+            if self._online_transport is not None
+            else None
+        )
+        report = repos_mod.inspect(
+            identifiers,
+            online=True,
+            compare=compare,
+            transport=repo_transport,
+        )
+        rendered = repos_mod.render(report, as_json=False)
+        warnings = [sanitize_error_text(str(w)) for w in report.get("warnings", [])]
+        stopped = str(report.get("stopped") or "")
+        rate_limited = "rate limit" in stopped.casefold() or any("rate limit" in w.casefold() for w in warnings)
+        return {
+            "identifiers": identifiers,
+            "compare": compare,
+            "report": report,
+            "text": rendered,
+            "rate_limited": rate_limited,
+            "writes": False,
+            "executed": False,
+            "network": "enabled",
+        }
+
 
 def serve_streams(
     input_stream: BinaryIO,
     output_stream: BinaryIO,
     *,
     allow_writes: bool = False,
+    allow_online: bool = False,
 ) -> int:
     """Serve framed JSON-RPC 2.0 requests sequentially over binary streams."""
-    server = RpcServer(allow_writes=allow_writes)
+    server = RpcServer(allow_writes=allow_writes, allow_online=allow_online)
     while not server.shutdown_requested:
         try:
             raw_body = read_frame(input_stream)
@@ -2828,12 +3221,14 @@ def serve_streams(
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    allow_writes = False
-    if args == ["--allow-approved-writes"]:
-        allow_writes = True
-    elif args:
-        sys.stderr.write("owlog.rpc accepts no command-line arguments except --allow-approved-writes.\n")
+    allowed_flags = {"--allow-approved-writes", "--allow-consented-online"}
+    if any(a not in allowed_flags for a in args) or len(args) != len(set(args)):
+        sys.stderr.write(
+            "owlog.rpc accepts no command-line arguments except --allow-approved-writes and --allow-consented-online.\n"
+        )
         return Exit.USAGE
+    allow_writes = "--allow-approved-writes" in args
+    allow_online = "--allow-consented-online" in args
 
     # Own fd 1 exclusively for binary JSON-RPC framing; redirect sys.stdout to stderr.
     proto_fd = os.dup(sys.stdout.fileno())
@@ -2845,7 +3240,12 @@ def main(argv: list[str] | None = None) -> int:
         msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
         msvcrt.setmode(proto_fd, os.O_BINARY)
     with os.fdopen(proto_fd, "wb", buffering=0) as proto_out:
-        return serve_streams(sys.stdin.buffer, proto_out, allow_writes=allow_writes)
+        return serve_streams(
+            sys.stdin.buffer,
+            proto_out,
+            allow_writes=allow_writes,
+            allow_online=allow_online,
+        )
 
 
 if __name__ == "__main__":

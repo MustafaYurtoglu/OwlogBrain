@@ -522,12 +522,15 @@ def _configured_service(root: Path, service: str, agent: str) -> bool:
     return any(aliases.intersection(re.findall(r"[a-z0-9]+", name.casefold())) for name in names)
 
 
-def analyze(
-    home: Path, path: Path, *, task: str, online: bool = False, categories: tuple[str, ...] = (),
-    profile: str = "quick", agent: str = "", transport=None, clock=time.monotonic,
+def _build_local_context(
+    home: Path,
+    path: Path,
+    *,
+    task: str,
+    categories: tuple[str, ...] = (),
+    profile: str = "quick",
+    agent: str = "",
 ) -> dict:
-    """Plan locally, then spend one shared budget on the selected engines."""
-    started = clock()
     chosen = PROFILES.get(profile)
     if chosen is None or any(category not in CATEGORIES for category in categories):
         raise OwlogError(Exit.USAGE, "Invalid discovery profile or category.")
@@ -548,8 +551,6 @@ def analyze(
     }
     target = named - detected
     plan = _plan(text, detected, target)
-    # A named target guides research for new work. Keep it separate from the
-    # detected stack and label any resulting claims as inferred.
     research_stack = stack
     if plan.intent in {"project setup", "framework feature", "feature planning", "feature implementation", "game feature"} and target:
         research_stack = replace(stack, technologies=stack.technologies + tuple(
@@ -579,16 +580,16 @@ def analyze(
         installed_skills=installed,
         memory_records=matched_memory_records,
     )
-    controlled = " ".join([plan.search_task, *sorted(named or detected & _FRAMEWORKS)])
+    controlled = " ".join([plan.search_task, *sorted(named or detected & _FRAMEWORKS)]).strip()
     if repos._mentioned(text, ("playwright",)):
-        controlled += " playwright"
+        controlled = (controlled + " playwright").strip()
     for aliases in repos._REQUIREMENTS.values():
         if repos._mentioned(text, aliases):
-            controlled += " " + aliases[0]
+            controlled = (controlled + " " + aliases[0]).strip()
     if plan.intent == "game feature":
-        controlled += " game"
+        controlled = (controlled + " game").strip()
     if re.search(r"\b(?:alternative|alternatives|replace|replacement)\b", text):
-        controlled += " alternative"
+        controlled = (controlled + " alternative").strip()
     local_repos = repos.suggest(root, task=controlled, stack=research_stack)
     capabilities = list(local_repos["existing_capabilities"])
     next_action = plan.next_action
@@ -672,12 +673,170 @@ def analyze(
     for category in CATEGORIES:
         if not any(name == category for name, _ in plan.needs):
             skipped[category] = "no distinct task need"
+    return {
+        "chosen": chosen,
+        "stack": stack,
+        "root": root,
+        "detected": detected,
+        "target": target,
+        "plan": plan,
+        "research_stack": research_stack,
+        "dependencies": dependencies,
+        "installed": installed,
+        "memory": memory,
+        "inventory": inventory,
+        "controlled": controlled,
+        "local_repos": local_repos,
+        "covered": list(dict.fromkeys(capabilities)),
+        "next_action": next_action,
+        "skipped": skipped,
+        "warnings": warnings,
+        "needs": needs,
+    }
+
+
+def preview_online_plan(
+    home: Path,
+    path: Path,
+    *,
+    task: str,
+    categories: tuple[str, ...] = (),
+    profile: str = "quick",
+    agent: str = "",
+) -> dict:
+    """Strictly offline preview of exact external services and sanitized search terms."""
+    ctx = _build_local_context(home, path, task=task, categories=categories, profile=profile, agent=agent)
+    chosen: Profile = ctx["chosen"]
+    plan: Plan = ctx["plan"]
+    needs: list[tuple[str, str]] = ctx["needs"]
+    controlled: str = ctx["controlled"]
+    research_stack = ctx["research_stack"]
+    detected: set[str] = ctx["detected"]
+    target: set[str] = ctx["target"]
+
+    services: list[dict] = []
+    transmitted_terms: dict[str, list[str]] = {}
+    reasons: list[str] = []
+
+    sanitized_words = [w for w in re.findall(r"[a-z0-9][a-z0-9._-]{0,31}", controlled.casefold()) if w]
+    sanitized_tech = sorted((detected | target) & discover.KNOWN_TECHNOLOGIES)[:5]
+
+    for category, need in needs:
+        reasons.append(f"{_CAT_NAMES[category]}: {need}")
+        if category == "repos":
+            repo_terms = list(dict.fromkeys([*sanitized_tech, *sanitized_words]))[:8]
+            transmitted_terms["repos"] = repo_terms
+            services.append(
+                {
+                    "host": "api.github.com",
+                    "category": "repos",
+                    "purpose": f"Read-only public repository search & pinned README metadata ({need})",
+                    "transmitted_terms": repo_terms,
+                }
+            )
+        elif category == "skills":
+            skill_words = [
+                w
+                for w in dict.fromkeys([*sanitized_tech, *plan.skill_terms, *(w for w in sanitized_words if w in discover.TASK_CATEGORIES)])
+                if w
+            ][:8]
+            transmitted_terms["skills"] = skill_words
+            services.append(
+                {
+                    "host": "api.github.com",
+                    "category": "skills",
+                    "purpose": f"Read-only public skill discovery & commit metadata ({need})",
+                    "transmitted_terms": skill_words,
+                }
+            )
+            services.append(
+                {
+                    "host": "raw.githubusercontent.com",
+                    "category": "skills",
+                    "purpose": "Read-only pinned SKILL.md metadata inspection at exact commit SHA",
+                    "transmitted_terms": skill_words,
+                }
+            )
+        elif category == "mcp":
+            mcp_terms = [plan.service] if plan.service else []
+            transmitted_terms["mcp"] = mcp_terms
+            services.append(
+                {
+                    "host": mcp.REGISTRY_HOST,
+                    "category": "mcp",
+                    "purpose": f"Read-only official MCP Registry /v0.1 metadata lookup ({need})",
+                    "transmitted_terms": mcp_terms,
+                }
+            )
+
+    online_needed = bool(needs)
+    abstention_reason = ""
+    if not online_needed:
+        if ctx["covered"]:
+            abstention_reason = "Existing project capabilities already cover this task — no external search is needed."
+        else:
+            abstention_reason = "This task can be answered locally without contacting external services."
+
+    return {
+        "online_needed": online_needed,
+        "abstention_reason": abstention_reason,
+        "task_class": plan.intent,
+        "profile": profile,
+        "categories": list(categories) if categories else list(CATEGORIES),
+        "stack": sorted(detected)[:8],
+        "existing": ctx["covered"][:6],
+        "memory": ctx["memory"],
+        "needs": [need for _, need in needs],
+        "skipped": ctx["skipped"],
+        "services": services,
+        "transmitted_terms": transmitted_terms,
+        "reasons": reasons,
+        "never_transmitted": [
+            "Raw project files or source code",
+            "Project or global memory notes",
+            "Checkpoints and session history",
+            "Private local paths",
+            "Credentials or environment variables",
+            "Raw user task text",
+        ],
+        "budget": {
+            "requests": chosen.requests,
+            "response_bytes": chosen.response_bytes,
+            "seconds": chosen.seconds,
+        },
+        "writes": False,
+        "network": "disabled",
+    }
+
+
+def analyze(
+    home: Path, path: Path, *, task: str, online: bool = False, categories: tuple[str, ...] = (),
+    profile: str = "quick", agent: str = "", transport=None, clock=time.monotonic,
+) -> dict:
+    """Plan locally, then spend one shared budget on the selected engines."""
+    started = clock()
+    ctx = _build_local_context(home, path, task=task, categories=categories, profile=profile, agent=agent)
+    chosen = ctx["chosen"]
+    root = ctx["root"]
+    detected = ctx["detected"]
+    target = ctx["target"]
+    plan = ctx["plan"]
+    research_stack = ctx["research_stack"]
+    dependencies = ctx["dependencies"]
+    installed = ctx["installed"]
+    memory = ctx["memory"]
+    inventory = ctx["inventory"]
+    controlled = ctx["controlled"]
+    covered = ctx["covered"]
+    next_action = ctx["next_action"]
+    skipped = dict(ctx["skipped"])
+    warnings = list(ctx["warnings"])
+    needs = ctx["needs"]
     budget = ResearchBudget(chosen, started, transport=transport, clock=clock)
     recommendations = []
     sources = set()
     searched = []
     duplicates = 0
-    covered = list(dict.fromkeys(capabilities))
     for category, need in needs:
         if not online:
             skipped[category] = "offline"
@@ -766,6 +925,19 @@ def _search(category, need, root, plan, task, stack, dependencies, installed, ag
                 "category": category, "name": name, "why": need,
                 "evidence": f"{row['classification']}, {row['license']} metadata, pinned README. Compatibility is inferred.",
                 "revision": row["revision"], "next": "Check the pinned reference and project requirements.",
+                "details": {
+                    "classification": row.get("classification", "Reference"),
+                    "license": row.get("license") or "Unknown",
+                    "maintenance": row.get("maintenance") or "Unknown",
+                    "compatibility": row.get("compatibility") or "Inferred compatibility",
+                    "evidence_level": "inferred",
+                    "security": "Scanned public metadata & pinned README found no blocked patterns. GitHub stars do not prove security.",
+                    "overlap": "No matching upstream package detected in local stack.",
+                    "source": name,
+                    "revision": row.get("revision") or "",
+                    "limitations": "Public metadata only; never cloned, installed, or executed.",
+                    "stars": row.get("stars"),
+                },
             }, name.casefold()))
         if report["excluded"].get("unsafe-remote-content"):
             warnings.append("Repository: unsafe remote text excluded.")
@@ -793,6 +965,18 @@ def _search(category, need, root, plan, task, stack, dependencies, installed, ag
                 "category": category, "name": f"{identity} ({name})", "why": need,
                 "evidence": "Pinned skill with permissive metadata. Compatibility and safety need review.",
                 "revision": row.raw.commit_sha, "next": "Review the skill through the separate approval workflow.",
+                "details": {
+                    "classification": "Skill",
+                    "license": row.raw.license_spdx or "Permissive (verify upstream)",
+                    "maintenance": "Pinned commit revision",
+                    "compatibility": str(row.compatibility),
+                    "evidence_level": "inferred",
+                    "security": "Static metadata scan found no blocked patterns; full quarantine review is required before installation.",
+                    "overlap": "No matching local skill detected.",
+                    "source": identity,
+                    "revision": row.raw.commit_sha or "",
+                    "limitations": "Read-only suggestion only. Skill quarantine, approval, and installation arrive in Phase 11.5.5.",
+                },
             }, identity.casefold()))
     else:
         report = mcp.suggest(root, task=plan.service, agent=agent, online=True, transport=budget.get, stack=stack,
@@ -810,6 +994,18 @@ def _search(category, need, root, plan, task, stack, dependencies, installed, ag
                 "category": category, "name": name, "why": need,
                 "evidence": "Registry metadata, inferred fit. License and runtime approval pending.",
                 "next": "Review permissions and licensing before configuring a server.",
+                "details": {
+                    "classification": "MCP Server",
+                    "license": "Unknown (verify upstream repository)",
+                    "maintenance": row.get("version") or "Unknown version",
+                    "compatibility": "Inferred fit from task & registry metadata",
+                    "evidence_level": "inferred",
+                    "security": "Registry presence is not a security endorsement. Never auto-configured or started by OwlogBrain.",
+                    "overlap": "No matching configured project MCP server detected.",
+                    "source": row.get("repository") or mcp.REGISTRY_ORIGIN,
+                    "revision": row.get("version") or "",
+                    "limitations": "Read-only inspection and config diff only; OwlogBrain never writes MCP configs or starts servers.",
+                },
             }, _mcp_source(row["repository"]).casefold()))
     return rows, warnings
 

@@ -63,6 +63,15 @@ pub fn terminate_child(child: &mut Child, guard: Option<ProcessGuard>) {
     let _ = child.wait();
 }
 
+#[cfg(unix)]
+pub fn signal_cancel_pid(pid: u32) {
+    if pid > 0 {
+        unsafe {
+            libc::killpg(pid as i32, libc::SIGTERM);
+        }
+    }
+}
+
 #[cfg(windows)]
 pub struct ProcessGuard {
     job_handle: windows_sys::Win32::Foundation::HANDLE,
@@ -135,4 +144,21 @@ pub fn terminate_child(child: &mut Child, guard: Option<ProcessGuard>) {
     let _ = child.wait();
     // Dropping the Job Object closes the handle, terminating any remaining child tree.
     drop(guard);
+}
+
+#[cfg(windows)]
+pub fn signal_cancel_pid(pid: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+
+    if pid == 0 {
+        return;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if !handle.is_null() {
+            TerminateProcess(handle, 1);
+            CloseHandle(handle);
+        }
+    }
 }

@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -216,6 +217,16 @@ impl ActiveWorker {
 pub struct WorkerSupervisor {
     runtime: Result<RuntimePaths, WorkerError>,
     active: Mutex<Option<ActiveWorker>>,
+    /// Non-zero only while a read-only cancellable online RPC is in flight.
+    /// Never set during local writes/mutations so cancellation cannot interrupt mutations.
+    cancellable_pid: AtomicU32,
+}
+
+struct CancelPidGuard<'a>(&'a AtomicU32);
+impl Drop for CancelPidGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::SeqCst);
+    }
 }
 
 impl WorkerSupervisor {
@@ -223,6 +234,7 @@ impl WorkerSupervisor {
         Self {
             runtime,
             active: Mutex::new(None),
+            cancellable_pid: AtomicU32::new(0),
         }
     }
 
@@ -233,12 +245,42 @@ impl WorkerSupervisor {
         }
     }
 
-    /// Execute one allowlisted read-only RPC call with automatic startup and cleanup on failure.
+    /// Execute one allowlisted RPC call with automatic startup and cleanup on failure.
     pub fn call_typed<T: for<'de> Deserialize<'de>>(
         &self,
         method: &str,
         params: Value,
         timeout: Duration,
+    ) -> Result<T, WorkerError> {
+        self.call_typed_internal(method, params, timeout, false)
+    }
+
+    /// Execute one read-only online RPC call that may be actively cancelled mid-flight.
+    pub fn call_typed_cancellable<T: for<'de> Deserialize<'de>>(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<T, WorkerError> {
+        self.call_typed_internal(method, params, timeout, true)
+    }
+
+    /// Actively terminate an in-flight cancellable online call without disturbing mutations.
+    pub fn cancel_active_online(&self) -> bool {
+        let pid = self.cancellable_pid.swap(0, Ordering::SeqCst);
+        if pid == 0 {
+            return false;
+        }
+        process_control::signal_cancel_pid(pid);
+        true
+    }
+
+    fn call_typed_internal<T: for<'de> Deserialize<'de>>(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        cancellable_online: bool,
     ) -> Result<T, WorkerError> {
         let mut slot = self.active.lock().map_err(|_| {
             WorkerError::new(
@@ -256,6 +298,12 @@ impl WorkerSupervisor {
 
         let call_result = {
             let worker = slot.as_mut().expect("worker initialized");
+            let _cancel_guard = if cancellable_online {
+                self.cancellable_pid.store(worker.pid, Ordering::SeqCst);
+                Some(CancelPidGuard(&self.cancellable_pid))
+            } else {
+                None
+            };
             worker.call_raw(method, params, timeout)
         };
 
@@ -330,6 +378,7 @@ impl WorkerSupervisor {
             .arg("utf8=1")
             .arg(&rt.worker_script)
             .arg("--allow-approved-writes")
+            .arg("--allow-consented-online")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -632,5 +681,12 @@ mod tests {
             let alive = unsafe { libc::kill(pid as i32, 0) } == 0;
             assert!(!alive, "Hung worker pid {pid} survived timeout termination");
         }
+    }
+
+    #[test]
+    fn cancel_active_online_is_noop_when_idle_or_non_cancellable() {
+        let missing = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("nonexistent-resources");
+        let sup = WorkerSupervisor::new(RuntimePaths::from_resources_dir(&missing, "test-cancel"));
+        assert!(!sup.cancel_active_online());
     }
 }

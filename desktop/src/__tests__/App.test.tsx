@@ -805,4 +805,136 @@ describe("OwlogBrain Phase 11.4 Desktop UI", () => {
       expect(screen.getByText("Project-local automatic handoff hooks enabled.")).toBeInTheDocument()
     );
   });
+
+  it("enforces online consent preview, MCP read-only overview, and repo compare in Discover view", async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      switch (cmd) {
+        case "get_launch_preview_options":
+          return Promise.resolve({ view: null, theme: null, lang: null });
+        case "get_desktop_snapshot":
+          return Promise.resolve(MOCK_SNAPSHOT);
+        case "list_projects":
+          return Promise.resolve(MOCK_PROJECTS);
+        case "preview_online_discovery":
+          return Promise.resolve({
+            project_path: "/tmp/demo-workspace",
+            online_needed: true,
+            abstention_reason: "",
+            task_class: "external service integration",
+            profile: "quick",
+            categories: ["mcp", "repos"],
+            stack: ["react"],
+            existing: [],
+            memory: [],
+            needs: ["live service access"],
+            skipped: { skills: "no distinct task need" },
+            services: [
+              {
+                host: "registry.modelcontextprotocol.io",
+                category: "mcp",
+                purpose: "Read-only official MCP Registry /v0.1 metadata lookup",
+                transmitted_terms: ["postgres"],
+              },
+            ],
+            transmitted_terms: { mcp: ["postgres"] },
+            reasons: ["MCP: live service access"],
+            never_transmitted: ["Raw project files or source code", "Project or global memory notes"],
+            budget: { requests: 8, response_bytes: 524288, seconds: 12 },
+            plan_digest: "c".repeat(64),
+            consent_token: "d".repeat(64),
+            consent_expires_in_secs: 120,
+            writes: false,
+            network: "disabled",
+          });
+        case "run_online_discovery":
+          return Promise.resolve({
+            project_path: "/tmp/demo-workspace",
+            online: true,
+            rate_limited: false,
+            writes: false,
+            text: "Mode: online\n- MCP: io.github.modelcontextprotocol/server-postgres\n",
+            report: {
+              mode: "online",
+              task_class: "external service integration",
+              stack: ["react"],
+              existing: [],
+              decision: "review recommendations",
+              next_action: "Review permissions and licensing before configuring a server.",
+              recommendations: [
+                {
+                  category: "mcp",
+                  name: "io.github.modelcontextprotocol/server-postgres",
+                  why: "live service access",
+                  evidence: "Registry metadata, inferred fit.",
+                  next: "Review permissions and licensing before configuring a server.",
+                  details: {
+                    classification: "MCP Server",
+                    license: "Unknown (verify upstream repository)",
+                    maintenance: "1.2.0",
+                    compatibility: "Inferred fit",
+                    evidence_level: "inferred",
+                    security: "Registry presence is not a security endorsement.",
+                    overlap: "None",
+                    source: "https://registry.modelcontextprotocol.io",
+                    limitations: "Read-only inspection and config diff only.",
+                  },
+                },
+              ],
+            },
+          });
+        case "get_mcp_overview":
+          return Promise.resolve({
+            project_path: "/tmp/demo-workspace",
+            network: "disabled",
+            writes: false,
+            executed: false,
+            credentials_exposed: false,
+            security_note: "Read-only MCP inspection: server names only.",
+            agents: [
+              {
+                agent: "antigravity",
+                support: "declared",
+                source: "builtin docs",
+                version_observed: "1.6.3",
+                project_path: ".agents/mcp_config.json",
+                global_path: "~/.gemini/config/mcp_config.json",
+                project_servers: ["local-postgres"],
+                global_servers: [],
+                notes: [],
+              },
+            ],
+          });
+        case "cancel_approval":
+          return Promise.resolve(true);
+        default:
+          return Promise.resolve({});
+      }
+    });
+
+    const { container } = render(<App />);
+    await waitFor(() => expect(screen.getByText("demo-workspace")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "Discover" }));
+    const taskInput = await screen.findByPlaceholderText("Describe what you are building or investigating…");
+    fireEvent.change(taskInput, { target: { value: "Connect live postgres database via MCP" } });
+
+    // Open explicit online consent preview -> verify services, sanitized terms, and axe
+    fireEvent.click(screen.getByRole("button", { name: "Search Online…" }));
+    await waitFor(() => expect(screen.getByText("Approve One-Time Online Search")).toBeInTheDocument());
+    expect(screen.getByText("registry.modelcontextprotocol.io")).toBeInTheDocument();
+    expect(screen.getByText("postgres")).toBeInTheDocument();
+    await assertNoAxeViolations(container);
+
+    // Approve one-time search -> displays structured recommendation card
+    fireEvent.click(screen.getByRole("button", { name: "Approve & Search Online" }));
+    await waitFor(() =>
+      expect(screen.getByText("io.github.modelcontextprotocol/server-postgres")).toBeInTheDocument()
+    );
+    expect(screen.getByText(/Stars are informational only/)).toBeInTheDocument();
+
+    // Switch to MCP Servers sub-tab -> displays offline read-only overview
+    fireEvent.click(screen.getByRole("button", { name: "MCP Servers" }));
+    await waitFor(() => expect(screen.getByText("local-postgres")).toBeInTheDocument());
+    await assertNoAxeViolations(container);
+  });
 });

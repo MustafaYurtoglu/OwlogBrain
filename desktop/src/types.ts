@@ -296,21 +296,203 @@ export interface CheckpointsBundleResult {
   writes: boolean;
 }
 
+export interface DiscoveryRecommendationDetails {
+  classification?: string;
+  license?: string;
+  maintenance?: string;
+  compatibility?: string;
+  evidence_level?: "verified" | "inferred" | "unknown" | string;
+  security?: string;
+  overlap?: string;
+  source?: string;
+  revision?: string;
+  limitations?: string;
+  stars?: number | null;
+}
+
+export interface DiscoveryRecommendation {
+  category: "skills" | "mcp" | "repos" | string;
+  name: string;
+  why: string;
+  evidence: string;
+  revision?: string;
+  next: string;
+  details?: DiscoveryRecommendationDetails;
+}
+
+export interface DiscoveryReport {
+  mode?: string;
+  profile?: string;
+  task_class?: string;
+  intent?: string;
+  read_only?: boolean;
+  stack?: string[];
+  target?: string[];
+  memory?: string[];
+  existing?: string[];
+  needs?: string[];
+  recommendations?: DiscoveryRecommendation[];
+  searched?: string[];
+  skipped?: Record<string, string>;
+  decision?: string;
+  duplicates_removed?: number;
+  requests?: number;
+  response_bytes?: number;
+  elapsed_ms?: number;
+  warnings?: string[];
+  next_action?: string;
+  approval?: string;
+  inspect_first?: string[];
+  readiness_gaps?: string[];
+  local_skills?: Array<{ name: string; path: string }>;
+}
+
 export interface OfflineDiscoveryResult {
   project_path: string;
   online: boolean;
-  report: {
-    task?: string;
-    intent?: string;
-    stack?: string[];
-    named_targets?: string[];
-    needs?: Array<[string, string]>;
-    skipped?: Record<string, string>;
-    next_action?: string;
-    tooling?: Record<string, unknown>;
-  };
+  rate_limited?: boolean;
+  report: DiscoveryReport;
   text: string;
   writes: boolean;
+}
+
+export interface OutboundServiceNotice {
+  host: string;
+  category: string;
+  purpose: string;
+  transmitted_terms: string[];
+}
+
+export interface DiscoveryBudgetInfo {
+  requests: number;
+  response_bytes: number;
+  seconds: number;
+}
+
+export interface OnlineDiscoveryPreview {
+  project_path: string;
+  online_needed: boolean;
+  abstention_reason: string;
+  task_class: string;
+  profile: string;
+  categories: string[];
+  stack: string[];
+  existing: string[];
+  memory: string[];
+  needs: string[];
+  skipped: Record<string, string>;
+  services: OutboundServiceNotice[];
+  transmitted_terms: Record<string, string[]>;
+  reasons: string[];
+  never_transmitted: string[];
+  budget: DiscoveryBudgetInfo;
+  plan_digest: string;
+  consent_token: string | null;
+  consent_expires_in_secs: number | null;
+  writes: boolean;
+  network: string;
+}
+
+export interface McpAgentOverview {
+  agent: string;
+  support: string;
+  source: string;
+  version_observed: string;
+  project_path: string;
+  global_path: string;
+  project_servers: string[];
+  global_servers: string[];
+  notes: string[];
+}
+
+export interface McpOverviewResult {
+  project_path: string;
+  agents: McpAgentOverview[];
+  network: string;
+  writes: boolean;
+  executed: boolean;
+  credentials_exposed: boolean;
+  security_note: string;
+}
+
+export interface McpInspectPreview {
+  project_path: string;
+  identifier: string;
+  agent: string;
+  services: OutboundServiceNotice[];
+  never_transmitted: string[];
+  plan_digest: string;
+  consent_token: string;
+  consent_expires_in_secs: number;
+  writes: boolean;
+  executed: boolean;
+  network: string;
+}
+
+export interface McpInspectResult {
+  project_path: string;
+  identifier: string;
+  agent: string;
+  found: boolean;
+  record: Record<string, unknown> | null;
+  diff: Record<string, unknown>;
+  errors: string[];
+  rate_limited: boolean;
+  writes: boolean;
+  executed: boolean;
+  network: string;
+}
+
+export interface RepoInspectPreview {
+  identifiers: string[];
+  compare: boolean;
+  services: OutboundServiceNotice[];
+  never_transmitted: string[];
+  plan_digest: string;
+  consent_token: string;
+  consent_expires_in_secs: number;
+  writes: boolean;
+  executed: boolean;
+  network: string;
+}
+
+export interface RepoInspectRow {
+  repository: string;
+  status?: string;
+  classification?: string;
+  license?: string | null;
+  maintenance?: string;
+  compatibility?: string;
+  integration_complexity?: string;
+  default_branch?: string | null;
+  latest_release_date?: string | null;
+  archived?: boolean | null;
+  stars?: number | null;
+  revision?: string | null;
+  pinned_readme?: boolean;
+  findings?: string[];
+  task_matches?: string[];
+  technology_matches?: string[];
+  score?: number;
+}
+
+export interface RepoInspectResult {
+  identifiers: string[];
+  compare: boolean;
+  report: {
+    action?: string;
+    decision?: string;
+    repositories?: RepoInspectRow[];
+    requests?: number;
+    response_bytes?: number;
+    stopped?: string | null;
+    warnings?: string[];
+  };
+  text: string;
+  rate_limited: boolean;
+  writes: boolean;
+  executed: boolean;
+  network: string;
 }
 
 export interface LaunchPreviewOptions {
