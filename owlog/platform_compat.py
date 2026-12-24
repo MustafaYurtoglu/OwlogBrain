@@ -851,7 +851,8 @@ _WINDOWS_HOOK_UNSAFE_CHARS = frozenset('&|<>^%!;`"$' + "'")
 def default_launcher_path(repo_root: Path, *, is_windows: bool | None = None) -> Path:
     """Return the platform-appropriate CLI launcher under ``repo_root/bin``."""
     win = IS_WINDOWS if is_windows is None else is_windows
-    return repo_root / "bin" / ("owlog.cmd" if win else "owlog")
+    base = Path(canonical_project_path(repo_root, is_windows=True)) if win else repo_root
+    return base / "bin" / ("owlog.cmd" if win else "owlog")
 
 
 def is_launcher_executable(path: Path, *, is_windows: bool | None = None) -> bool:

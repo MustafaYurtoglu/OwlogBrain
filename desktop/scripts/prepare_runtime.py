@@ -7,8 +7,8 @@ unpacking, stages the untrimmed runtime alongside a clean read-only copy of
 owlog/ and owlog_worker.py inside desktop/src-tauri/resources/, and runs an
 isolated FTS5 + fts5vocab smoke verification.
 
-macOS arm64 is verified in Phase 11.2/11.3. Windows x64 staging metadata is
-recorded from official SHA256SUMS, while native Windows verification remains pending.
+macOS arm64 is verified in Phase 11.2/11.3/11.6.1 and Windows 11 x64 is verified
+in Phase 11.6.3 against official SHA256SUMS.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ ARTIFACTS: dict[str, dict[str, object]] = {
         "sha256": "8eeb270d51cc9cd544cb6c314719f170b251859b61016ec7915494d016ef5932",
         "size_bytes": 22419587,
         "python_relpath": "python/python.exe",
-        "verified": False,
+        "verified": True,
     },
 }
 

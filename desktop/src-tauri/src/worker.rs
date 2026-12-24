@@ -51,18 +51,36 @@ pub struct RuntimePaths {
     pub source_label: String,
 }
 
+#[cfg(windows)]
+fn normalize_resources_dir(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(stripped) = text.strip_prefix(r"\\?\") {
+        let bytes = stripped.as_bytes();
+        if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
+            return PathBuf::from(stripped);
+        }
+    }
+    path.to_path_buf()
+}
+
+#[cfg(not(windows))]
+fn normalize_resources_dir(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
 impl RuntimePaths {
     /// Locate the bundled Python runtime inside a resources root directory.
     /// Never falls back to system Python or PATH.
     pub fn from_resources_dir(resources_dir: &Path, source_label: &str) -> Result<Self, WorkerError> {
+        let normalized_root = normalize_resources_dir(resources_dir);
         let rel_python = if cfg!(windows) {
             Path::new("python").join("python.exe")
         } else {
             Path::new("python").join("bin").join("python3")
         };
-        let python_bin = resources_dir.join(rel_python);
-        let worker_script = resources_dir.join("owlog_worker.py");
-        let owlog_pkg = resources_dir.join("owlog").join("rpc.py");
+        let python_bin = normalized_root.join(rel_python);
+        let worker_script = normalized_root.join("owlog_worker.py");
+        let owlog_pkg = normalized_root.join("owlog").join("rpc.py");
 
         if !python_bin.is_file() {
             return Err(WorkerError::new(
@@ -627,6 +645,33 @@ mod tests {
             let alive = unsafe { libc::kill(pid as i32, 0) } == 0;
             assert!(!alive, "Orphan Python worker pid {pid} remained alive after shutdown");
         }
+
+        #[cfg(windows)]
+        {
+            assert!(
+                !windows_process_alive(pid),
+                "Orphan Python worker pid {pid} remained alive after shutdown"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    fn windows_process_alive(pid: u32) -> bool {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        const STILL_ACTIVE: u32 = 259;
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut code);
+            CloseHandle(handle);
+            ok != 0 && code == STILL_ACTIVE
+        }
     }
 
     #[test]
@@ -690,6 +735,14 @@ mod tests {
         {
             let alive = unsafe { libc::kill(pid as i32, 0) } == 0;
             assert!(!alive, "Hung worker pid {pid} survived timeout termination");
+        }
+
+        #[cfg(windows)]
+        {
+            assert!(
+                !windows_process_alive(pid),
+                "Hung worker pid {pid} survived timeout termination"
+            );
         }
     }
 

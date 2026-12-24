@@ -640,8 +640,11 @@ def _read_config(path: Path, project: Path | None) -> bytes | None:
             resolved.relative_to(project.resolve())
         except ValueError as exc:
             raise OwlogError(Exit.PATH, "Refusing a configuration path outside the project.") from exc
-    with resolved.open("rb") as stream:
-        raw = stream.read(MAX_CONFIG_BYTES + 1)
+    try:
+        with resolved.open("rb") as stream:
+            raw = stream.read(MAX_CONFIG_BYTES + 1)
+    except OSError as exc:
+        raise OwlogError(Exit.PATH, "Refusing an unreadable configuration file.") from exc
     if len(raw) > MAX_CONFIG_BYTES:
         raise OwlogError(Exit.PATH, "Refusing a configuration file above the byte cap.")
     return raw

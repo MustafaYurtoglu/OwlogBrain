@@ -472,8 +472,8 @@ class DesktopSkillLifecycleTests(unittest.TestCase):
 
             # Manually modifying installed file blocks rollback and leaves file intact
             installed_md = proj / ".agents/skills/clean-checklist/SKILL.md"
-            original_v2 = installed_md.read_text(encoding="utf-8")
-            installed_md.write_text(original_v2 + "\nManual edit\n", encoding="utf-8")
+            original_v2 = installed_md.read_bytes()
+            installed_md.write_bytes(original_v2 + b"\nManual edit\n")
             mod_prev = _call(
                 srv,
                 17,
@@ -489,7 +489,7 @@ class DesktopSkillLifecycleTests(unittest.TestCase):
             self.assertFalse(mod_prev["integrity_match"])
 
             # Restore clean v2 bytes, then rollback cleanly restores v1
-            installed_md.write_text(original_v2, encoding="utf-8")
+            installed_md.write_bytes(original_v2)
             rb_prev = _call(
                 srv,
                 18,

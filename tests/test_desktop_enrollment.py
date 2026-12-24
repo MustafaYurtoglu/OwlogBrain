@@ -92,7 +92,7 @@ class DesktopEnrollmentRpcTests(unittest.TestCase):
             self.assertEqual(caps["mode"], "approved-writes")
             self.assertTrue(caps["writes"])
             self.assertFalse(caps["agent_config_writes"])
-            self.assertFalse(caps["skill_install"])
+            self.assertTrue(caps["skill_install"])
             self.assertFalse(caps["online_discovery"])
 
             # Enroll Git Unicode folder

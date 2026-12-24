@@ -3,10 +3,11 @@
 //! - Unix / macOS: places the Python worker in its own process group (`setpgid`)
 //!   and escalates SIGTERM -> SIGKILL to the process group on termination.
 //! - Windows: assigns the Python worker to a Win32 Job Object configured with
-//!   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (compiled behind `#[cfg(windows)]`;
-//!   native Windows verification remains pending in a future cross-platform pass).
+//!   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and `CREATE_NO_WINDOW` (verified on
+//!   native Windows 11 x64 in Phase 11.6.3).
 
 use std::process::{Child, Command};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]

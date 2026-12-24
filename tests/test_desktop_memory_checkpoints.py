@@ -35,10 +35,11 @@ def _setup_disposable_project(base: Path) -> tuple[Path, Path]:
     home = base / "home"
     proj = base / "repo"
     proj.mkdir()
-    (proj / ".gitignore").write_text(".owlog/\n", encoding="utf-8")
+    (proj / ".gitignore").write_text(".owlog/\n", encoding="utf-8", newline="\n")
     (proj / "src").mkdir()
-    (proj / "src" / "retry.py").write_text("MAX_RETRIES = 4\n", encoding="utf-8")
+    (proj / "src" / "retry.py").write_text("MAX_RETRIES = 4\n", encoding="utf-8", newline="\n")
     subprocess.run(["git", "-C", str(proj), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(proj), "config", "core.autocrlf", "false"], check=True)
     subprocess.run(["git", "-C", str(proj), "config", "user.name", "Test"], check=True)
     subprocess.run(["git", "-C", str(proj), "config", "user.email", "test@example.invalid"], check=True)
     subprocess.run(["git", "-C", str(proj), "add", ".gitignore", "src/retry.py"], check=True)

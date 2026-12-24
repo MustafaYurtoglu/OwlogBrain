@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -433,9 +434,13 @@ class DesktopAgentIntegrationRpcTests(unittest.TestCase):
             self.assertTrue((proj / ".codex" / "hooks.json").is_file())
 
             # Simulate app bundle relocation to a different executable launcher path
-            fake_launcher = base / "relocated-owlog"
-            fake_launcher.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            fake_launcher.chmod(0o755)
+            if sys.platform == "win32":
+                fake_launcher = base / "relocated-owlog.cmd"
+                fake_launcher.write_text("@echo off\r\nexit /b 0\r\n", encoding="utf-8", newline="")
+            else:
+                fake_launcher = base / "relocated-owlog"
+                fake_launcher.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                fake_launcher.chmod(0o755)
             with mock.patch.object(hooks_mod, "launcher_path", return_value=fake_launcher):
                 st = _call(srv, 3, "agents.status", {"project_path": str(proj), "home": str(home)})["result"]
                 codex_hook = next(h for h in st["hook_statuses"] if h["agent"] == "codex")
