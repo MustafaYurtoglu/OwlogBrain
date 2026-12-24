@@ -65,9 +65,11 @@ pub fn terminate_child(child: &mut Child, guard: Option<ProcessGuard>) {
 
 #[cfg(unix)]
 pub fn signal_cancel_pid(pid: u32) {
-    if pid > 0 {
-        unsafe {
-            libc::killpg(pid as i32, libc::SIGTERM);
+    if let Ok(pgid) = i32::try_from(pid) {
+        if pgid > 0 {
+            unsafe {
+                libc::killpg(pgid, libc::SIGTERM);
+            }
         }
     }
 }

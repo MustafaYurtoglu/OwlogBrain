@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Bot, CheckCircle2, RefreshCw, RotateCcw, ShieldCheck, Webhook, Wrench } from "lucide-react";
 import { Button } from "react-aria-components";
 import { AgentActionDialog, type AgentDialogRequest } from "../components/AgentActionDialog";
+import { SkillLifecycleDialog, type SkillDialogRequest } from "../components/SkillLifecycleDialog";
 import { StatusBadge } from "../components/StatusBadge";
 import { friendlyAgentName, translate, type TranslationKey } from "../i18n";
 import type {
@@ -12,6 +13,8 @@ import type {
   Locale,
   ProjectAgentsResult,
   ProjectSummary,
+  SkillsListResult,
+  SkillsVerifyResult,
 } from "../types";
 
 interface AgentsViewProps {
@@ -89,23 +92,52 @@ function agentHookStatus(agentId: string, status: ProjectAgentsResult | null): A
 export function AgentsView({ activeProject, fallbackAgents, locale, onDataChanged }: AgentsViewProps) {
   const t = (k: TranslationKey) => translate(locale, k);
   const [projectStatus, setProjectStatus] = useState<ProjectAgentsResult | null>(null);
+  const [skillsData, setSkillsData] = useState<SkillsListResult | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [dialogRequest, setDialogRequest] = useState<AgentDialogRequest | null>(null);
+  const [skillDialogReq, setSkillDialogReq] = useState<SkillDialogRequest | null>(null);
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setRefreshing(true);
     try {
+      const projPath = activeProject?.exists ? activeProject.primary_path : null;
       const res = await invoke<ProjectAgentsResult>("get_project_agents", {
-        projectPath: activeProject?.exists ? activeProject.primary_path : null,
+        projectPath: projPath,
       });
       setProjectStatus(res);
+      if (projPath && res.project_id) {
+        try {
+          const skills = await invoke<SkillsListResult>("list_project_skills", {
+            projectPath: projPath,
+          });
+          setSkillsData(Array.isArray(skills?.installed) ? skills : null);
+        } catch {
+          setSkillsData(null);
+        }
+      } else {
+        setSkillsData(null);
+      }
     } catch {
       setProjectStatus(null);
+      setSkillsData(null);
     } finally {
       setRefreshing(false);
     }
   }, [activeProject]);
+
+  const handleVerifySkills = async () => {
+    if (!activeProject?.exists) return;
+    try {
+      const res = await invoke<SkillsVerifyResult>("verify_project_skills", {
+        projectPath: activeProject.primary_path,
+      });
+      setBannerMsg(res.all_verified ? t("skills.verifyAllPassed") : t("skills.verifyMismatchFound"));
+      await load();
+    } catch {
+      setBannerMsg(t("skills.verifyMismatchFound"));
+    }
+  };
 
   useEffect(() => {
     void load();
@@ -479,12 +511,235 @@ export function AgentsView({ activeProject, fallbackAgents, locale, onDataChange
         </details>
       )}
 
+      {canManageProject && skillsData && (
+        <section className="card rounded-xl overflow-hidden">
+          <div
+            className="px-5 py-3 border-b flex flex-wrap items-center justify-between gap-2"
+            style={{ borderColor: "var(--border)" }}
+          >
+            <div>
+              <h2 className="text-sm font-semibold">{t("skills.sectionTitle")}</h2>
+              <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                {skillsData.note}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {skillsData.installed.length > 0 && (
+                <Button
+                  onPress={() => void handleVerifySkills()}
+                  className="focus-ring px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer interactive-row"
+                  style={{
+                    backgroundColor: "var(--surface)",
+                    borderColor: "var(--border)",
+                    color: "var(--text)",
+                  }}
+                >
+                  {t("skills.verifyAll")}
+                </Button>
+              )}
+              <Button
+                onPress={() => setSkillDialogReq({ kind: "quarantine" })}
+                className="focus-ring px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer interactive-row"
+                style={{
+                  backgroundColor: "var(--surface)",
+                  borderColor: "var(--border)",
+                  color: "var(--text)",
+                }}
+              >
+                {t("discover.quarantinePinnedBtn")}
+              </Button>
+            </div>
+          </div>
+
+          {skillsData.installed.length === 0 ? (
+            <p className="px-5 py-5 text-xs" style={{ color: "var(--text-muted)" }}>
+              {t("skills.empty")}
+            </p>
+          ) : (
+            <ul>
+              {skillsData.installed.map((skill, idx) => (
+                <li
+                  key={skill.destination}
+                  className={`px-5 py-3.5 space-y-2 ${idx > 0 ? "border-t" : ""}`}
+                  style={{ borderColor: "var(--border)" }}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[13px] font-semibold">{skill.name}</span>
+                        <StatusBadge tone={skill.integrity_match ? "ok" : "warn"}>
+                          {skill.integrity_match ? t("skills.verifiedOk") : t("skills.modifiedWarn")}
+                        </StatusBadge>
+                        {skill.shared_destination && (
+                          <StatusBadge tone="neutral">{t("skills.sharedOwnersLabel")}</StatusBadge>
+                        )}
+                      </div>
+                      <div className="text-[11px] font-mono" style={{ color: "var(--text-muted)" }}>
+                        {skill.repository}@{skill.commit_sha.slice(0, 12)} · {skill.destination}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        {skill.owners.map((owner) => (
+                          <StatusBadge key={owner} tone="accent">
+                            {friendlyAgentName(owner)}
+                          </StatusBadge>
+                        ))}
+                        {skill.installed_at && (
+                          <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            {skill.installed_at.slice(0, 10)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <Button
+                        onPress={() =>
+                          setSkillDialogReq({
+                            kind: "quarantine",
+                            repository: skill.repository,
+                            commitSha: "",
+                            skillPath: skill.skill_path,
+                          })
+                        }
+                        className="focus-ring px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer interactive-row"
+                        style={{
+                          backgroundColor: "var(--surface)",
+                          borderColor: "var(--border)",
+                          color: "var(--text)",
+                        }}
+                      >
+                        {t("skills.reviewUpdate")}
+                      </Button>
+                      {skill.rollback_allowed && (
+                        <Button
+                          onPress={() =>
+                            setSkillDialogReq({
+                              kind: "manage",
+                              destination: skill.destination,
+                              operation: "rollback",
+                            })
+                          }
+                          className="focus-ring px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer interactive-row"
+                          style={{
+                            backgroundColor: "var(--surface)",
+                            borderColor: "var(--border)",
+                            color: "var(--text)",
+                          }}
+                        >
+                          {t("skills.rollbackAction")}
+                        </Button>
+                      )}
+                      {skill.owners.length > 1 ? (
+                        skill.owners.map((owner) => (
+                          <Button
+                            key={owner}
+                            onPress={() =>
+                              setSkillDialogReq({
+                                kind: "manage",
+                                destination: skill.destination,
+                                operation: "remove",
+                                agent: owner,
+                              })
+                            }
+                            className="focus-ring px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer interactive-row"
+                            style={{
+                              backgroundColor: "var(--surface)",
+                              borderColor: "var(--border)",
+                              color: "var(--text-secondary)",
+                            }}
+                          >
+                            {t("skills.detachAction")} {friendlyAgentName(owner)}
+                          </Button>
+                        ))
+                      ) : (
+                        <Button
+                          onPress={() =>
+                            setSkillDialogReq({
+                              kind: "manage",
+                              destination: skill.destination,
+                              operation: "remove",
+                              agent: skill.owners[0],
+                            })
+                          }
+                          className="focus-ring px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer interactive-row"
+                          style={{
+                            backgroundColor: "var(--surface)",
+                            borderColor: "var(--border)",
+                            color: "var(--text-secondary)",
+                          }}
+                        >
+                          {t("skills.removeAction")}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {skillsData.quarantined.length > 0 && (
+            <div className="border-t px-5 py-3 space-y-2" style={{ borderColor: "var(--border)" }}>
+              <h3 className="text-xs font-semibold" style={{ color: "var(--text-muted)" }}>
+                {t("skills.quarantinedTitle")} ({skillsData.quarantined.length})
+              </h3>
+              <ul className="space-y-1.5">
+                {skillsData.quarantined.map((q) => (
+                  <li
+                    key={q.digest}
+                    className="rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-subtle)" }}
+                  >
+                    <div>
+                      <span className="font-medium">{q.name}</span>{" "}
+                      <span className="font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        {q.repository}@{q.commit_sha.slice(0, 12)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <StatusBadge tone={q.install_allowed ? "ok" : "warn"}>
+                        {q.tampered ? "Tampered" : q.install_allowed ? q.license_name : "Blocked"}
+                      </StatusBadge>
+                      {!q.tampered && (
+                        <Button
+                          onPress={() => setSkillDialogReq({ kind: "inspect", digest: q.digest })}
+                          className="focus-ring px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer"
+                          style={{
+                            backgroundColor: "var(--surface)",
+                            borderColor: "var(--border)",
+                            color: "var(--text)",
+                          }}
+                        >
+                          {t("skills.inspectAction")}
+                        </Button>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </section>
+      )}
+
       <AgentActionDialog
         request={dialogRequest}
         activeProject={activeProject}
         locale={locale}
         onClose={() => setDialogRequest(null)}
         onApplied={async (message) => {
+          setBannerMsg(message);
+          await load();
+          if (onDataChanged) await onDataChanged();
+        }}
+      />
+
+      <SkillLifecycleDialog
+        request={skillDialogReq}
+        activeProject={activeProject}
+        locale={locale}
+        onClose={() => setSkillDialogReq(null)}
+        onCompleted={async (message) => {
           setBannerMsg(message);
           await load();
           if (onDataChanged) await onDataChanged();

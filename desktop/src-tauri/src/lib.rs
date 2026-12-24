@@ -70,6 +70,14 @@ pub fn run() {
             commands::run_mcp_inspect,
             commands::preview_repo_inspect,
             commands::run_repo_inspect,
+            commands::list_project_skills,
+            commands::verify_project_skills,
+            commands::preview_skill_quarantine,
+            commands::run_skill_quarantine,
+            commands::inspect_quarantined_skill,
+            commands::confirm_skill_install,
+            commands::preview_skill_manage,
+            commands::confirm_skill_manage,
         ])
         .build(tauri::generate_context!())
         .expect("error while building OwlogBrain desktop shell");

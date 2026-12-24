@@ -974,8 +974,9 @@ def _search(category, need, root, plan, task, stack, dependencies, installed, ag
                     "security": "Static metadata scan found no blocked patterns; full quarantine review is required before installation.",
                     "overlap": "No matching local skill detected.",
                     "source": identity,
+                    "skill_path": row.raw.skill_path or "SKILL.md",
                     "revision": row.raw.commit_sha or "",
-                    "limitations": "Read-only suggestion only. Skill quarantine, approval, and installation arrive in Phase 11.5.5.",
+                    "limitations": "Quarantine, static security review, and explicit per-assistant approval are required before installation.",
                 },
             }, identity.casefold()))
     else:

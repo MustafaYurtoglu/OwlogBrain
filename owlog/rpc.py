@@ -164,6 +164,11 @@ _ALLOWED_METHODS: tuple[str, ...] = (
     "mcp.status",
     "mcp.inspect.preview",
     "repos.inspect.preview",
+    "skills.list",
+    "skills.verify",
+    "skills.quarantine.preview",
+    "skills.inspect",
+    "skills.manage.preview",
 )
 
 _WRITE_METHODS: tuple[str, ...] = (
@@ -172,12 +177,15 @@ _WRITE_METHODS: tuple[str, ...] = (
     "checkpoint.save.apply",
     "agents.integration.apply",
     "hooks.manage.apply",
+    "skills.install.apply",
+    "skills.manage.apply",
 )
 
 _ONLINE_METHODS: tuple[str, ...] = (
     "discover.online.execute",
     "mcp.inspect.execute",
     "repos.inspect.execute",
+    "skills.quarantine.execute",
 )
 
 _SUPPORTED_INTEGRATION_AGENTS: tuple[str, ...] = (
@@ -570,6 +578,11 @@ class RpcServer:
             "mcp.status": self._mcp_status,
             "mcp.inspect.preview": self._mcp_inspect_preview,
             "repos.inspect.preview": self._repos_inspect_preview,
+            "skills.list": self._skills_list,
+            "skills.verify": self._skills_verify,
+            "skills.quarantine.preview": self._skills_quarantine_preview,
+            "skills.inspect": self._skills_inspect,
+            "skills.manage.preview": self._skills_manage_preview,
         }
         if self.allow_writes:
             self._handlers["project.enroll.apply"] = self._project_enroll_apply
@@ -577,17 +590,24 @@ class RpcServer:
             self._handlers["checkpoint.save.apply"] = self._checkpoint_save_apply
             self._handlers["agents.integration.apply"] = self._agents_integration_apply
             self._handlers["hooks.manage.apply"] = self._hooks_manage_apply
+            self._handlers["skills.install.apply"] = self._skills_install_apply
+            self._handlers["skills.manage.apply"] = self._skills_manage_apply
         if self.allow_online:
             self._handlers["discover.online.execute"] = self._discover_online_execute
             self._handlers["mcp.inspect.execute"] = self._mcp_inspect_execute
             self._handlers["repos.inspect.execute"] = self._repos_inspect_execute
+            if self.allow_writes:
+                self._handlers["skills.quarantine.execute"] = self._skills_quarantine_execute
 
     def _active_methods(self) -> list[str]:
         methods = list(_ALLOWED_METHODS)
         if self.allow_writes:
             methods.extend(_WRITE_METHODS)
         if self.allow_online:
-            methods.extend(_ONLINE_METHODS)
+            for name in _ONLINE_METHODS:
+                if name == "skills.quarantine.execute" and not self.allow_writes:
+                    continue
+                methods.append(name)
         return methods
 
     def _mode_label(self) -> str:
@@ -732,7 +752,7 @@ class RpcServer:
             "offline_only": not self.allow_online,
             "writes": self.allow_writes,
             "online_discovery": self.allow_online,
-            "skill_install": False,
+            "skill_install": self.allow_writes,
             "agent_config_writes": False,
             "listening_network_ports": False,
             "telemetry": False,
@@ -3178,6 +3198,740 @@ class RpcServer:
             "writes": False,
             "executed": False,
             "network": "enabled",
+        }
+
+    # --- Phase 11.5.5: Secure Skill Lifecycle RPCs ---
+
+    @staticmethod
+    def _skill_adapter_note(agent: str) -> str:
+        if agent == "antigravity":
+            return "Shared .agents/skills destination (with Codex CLI). Antigravity CLI is live-verified on macOS only; IDE extensions and Windows remain pending."
+        if agent == "codex":
+            return "Shared .agents/skills destination (with Google Antigravity). Project-local skill folder only."
+        if agent == "gemini":
+            return "Supported project-local .gemini/skills destination. Gemini CLI live session verification remains pending."
+        if agent == "claude":
+            return "Supported project-local .claude/skills destination."
+        if agent == "grok":
+            return "Supported project-local .grok/skills destination."
+        return "Unsupported skill installation destination."
+
+    def _skills_list(self, params: dict[str, Any]) -> dict[str, Any]:
+        from owlog import install as install_mod
+
+        _check_allowed_params(params, frozenset({"project_path", "home"}))
+        project = _resolve_project_dir(_req_str(params, "project_path"))
+        assert project is not None
+        home, home_source = _resolve_read_home(_opt_str(params, "home"), project)
+        if not home.exists():
+            raise OwlogError(Exit.UNREGISTERED, "This directory is not a registered project.")
+        reg = load_bound_project(home, project)
+        if reg is None:
+            raise OwlogError(Exit.UNREGISTERED, "This directory is not a registered project.")
+        project_id = reg.project_id
+
+        listed = install_mod.list_installed(home, project)
+        verified = install_mod.verify(home, project)
+        match_by_dest = {row["destination"]: bool(row["match"]) for row in verified["results"]}
+
+        installed_items: list[dict[str, Any]] = []
+        for entry in listed["skills"]:
+            dest = str(entry["destination"])
+            owners = list(install_mod._entry_owners(entry))
+            parent_rel = str(Path(dest).parent.as_posix())
+            shared_hosts = list(install_mod.SHARED_DESTINATIONS.get(parent_rel, ()))
+            intact = match_by_dest.get(dest, False)
+            installed_items.append(
+                {
+                    "name": entry.get("name", Path(dest).name),
+                    "repository": entry.get("repository", ""),
+                    "commit_sha": entry.get("commit_sha", ""),
+                    "skill_path": entry.get("skill_path", "SKILL.md"),
+                    "digest": entry.get("digest", ""),
+                    "previous_digest": entry.get("previous_digest") or None,
+                    "destination": dest,
+                    "owners": owners,
+                    "shared_destination": len(shared_hosts) > 1,
+                    "shared_hosts": shared_hosts,
+                    "installed_at": entry.get("installed_at", ""),
+                    "license_name": entry.get("license_name", "unknown"),
+                    "license_status": entry.get("license_status", "unknown"),
+                    "security": entry.get("security", "unknown"),
+                    "integrity_match": intact,
+                    "integrity_status": "verified" if intact else "modified_or_missing",
+                    "rollback_allowed": intact and len(owners) == 1,
+                    "file_count": len(entry.get("files", [])),
+                }
+            )
+        installed_items.sort(key=lambda r: (r["name"].casefold(), r["destination"]))
+
+        # Also list existing quarantined candidates under OWLOG_HOME/quarantine/<project_id>/
+        quarantined_items: list[dict[str, Any]] = []
+        q_root = home / "quarantine" / project_id
+        if q_root.is_dir() and not is_link_or_reparse(q_root):
+            refuse_symlinks_under_home(home, q_root)
+            for child in sorted(q_root.iterdir(), key=lambda p: p.name):
+                if not child.is_dir() or is_link_or_reparse(child) or child.name.startswith("."):
+                    continue
+                if not _SHA256_HEX.fullmatch(child.name):
+                    continue
+                try:
+                    manifest = install_mod._load_manifest(home, project_id, child.name)
+                    quarantined_items.append(
+                        {
+                            "digest": manifest["digest"],
+                            "name": manifest["name"],
+                            "repository": manifest["repository"],
+                            "commit_sha": manifest["commit_sha"],
+                            "skill_path": manifest["skill_path"],
+                            "license_name": manifest["license_name"],
+                            "license_status": manifest["license_status"],
+                            "security": manifest["security"],
+                            "findings": list(manifest["findings"]),
+                            "self_contained": bool(manifest["self_contained"]),
+                            "install_allowed": bool(manifest["install_allowed"]),
+                            "file_count": len(manifest["files"]),
+                            "tampered": False,
+                            "error": "",
+                        }
+                    )
+                except OwlogError as exc:
+                    quarantined_items.append(
+                        {
+                            "digest": child.name,
+                            "name": child.name[:12],
+                            "repository": "",
+                            "commit_sha": "",
+                            "skill_path": "",
+                            "license_name": "unknown",
+                            "license_status": "unknown",
+                            "security": "blocked",
+                            "findings": ["manifest-integrity-error"],
+                            "self_contained": False,
+                            "install_allowed": False,
+                            "file_count": 0,
+                            "tampered": True,
+                            "error": sanitize_error_text(exc.message),
+                        }
+                    )
+
+        return {
+            "home": str(home),
+            "home_source": home_source,
+            "project_path": canonical_project_path(project),
+            "project_id": project_id,
+            "installed": installed_items,
+            "quarantined": quarantined_items,
+            "supported_agents": list(install_mod.DESTINATIONS.keys()),
+            "note": listed["note"],
+            "writes": False,
+            "network": "disabled",
+        }
+
+    def _skills_verify(self, params: dict[str, Any]) -> dict[str, Any]:
+        from owlog import install as install_mod
+
+        _check_allowed_params(params, frozenset({"project_path", "home"}))
+        project = _resolve_project_dir(_req_str(params, "project_path"))
+        assert project is not None
+        home, home_source = _resolve_read_home(_opt_str(params, "home"), project)
+        if not home.exists() or load_bound_project(home, project) is None:
+            raise OwlogError(Exit.UNREGISTERED, "This directory is not a registered project.")
+        res = install_mod.verify(home, project)
+        return {
+            "home": str(home),
+            "home_source": home_source,
+            "project_path": canonical_project_path(project),
+            "results": res["results"],
+            "all_verified": all(bool(r["match"]) for r in res["results"]),
+            "writes": False,
+            "network": "disabled",
+        }
+
+    def _inspect_skill_quarantine_plan(
+        self,
+        params: dict[str, Any],
+    ) -> tuple[Path, Path, str, str, str, str, str, dict[str, Any]]:
+        from owlog import install as install_mod
+
+        project = _resolve_project_dir(_req_str(params, "project_path"))
+        assert project is not None
+        home, home_source = _resolve_read_home(_opt_str(params, "home"), project)
+        if not home.exists():
+            raise OwlogError(Exit.UNREGISTERED, "This directory is not a registered project.")
+        reg = load_bound_project(home, project)
+        if reg is None:
+            raise OwlogError(Exit.UNREGISTERED, "This directory is not a registered project.")
+        project_id = reg.project_id
+
+        raw_repo = _req_str(params, "repository", max_len=120).strip()
+        owner, repo = install_mod._repository(raw_repo)
+        repository = f"{owner}/{repo}"
+        commit_sha = _req_str(params, "commit_sha", max_len=64).strip().lower()
+        if not install_mod._is_sha(commit_sha):
+            raise OwlogError(Exit.USAGE, "Commit SHA must be 40 hexadecimal characters.")
+        skill_path = _req_str(params, "skill_path", max_len=240).strip()
+        if not install_mod._safe_skill_path(skill_path) or Path(skill_path).name != "SKILL.md":
+            raise OwlogError(Exit.PATH, "Skill path must be a relative SKILL.md path.")
+
+        canonical_proj = canonical_project_path(project)
+        digest_input = {
+            "project_path": canonical_proj,
+            "project_id": project_id,
+            "repository": repository,
+            "commit_sha": commit_sha,
+            "skill_path": skill_path,
+        }
+        plan_digest = hashlib.sha256(
+            json.dumps(digest_input, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+        payload = {
+            "project_path": canonical_proj,
+            "project_id": project_id,
+            "home": str(home),
+            "home_source": home_source,
+            "repository": repository,
+            "commit_sha": commit_sha,
+            "skill_path": skill_path,
+            "services": [
+                {
+                    "host": "api.github.com",
+                    "category": "skills",
+                    "purpose": f"Read pinned commit & tree metadata for {repository}@{commit_sha[:12]}",
+                    "transmitted_terms": [repository, commit_sha],
+                },
+                {
+                    "host": "raw.githubusercontent.com",
+                    "category": "skills",
+                    "purpose": f"Download bounded pinned files under {skill_path} into private quarantine (never executed)",
+                    "transmitted_terms": [repository, commit_sha, skill_path],
+                },
+            ],
+            "never_transmitted": [
+                "Raw project files or source code",
+                "Project or global memory notes",
+                "Checkpoints and session history",
+                "Private local paths or credentials",
+            ],
+            "limits": {
+                "max_files": install_mod.MAX_FILES,
+                "max_file_bytes": install_mod.MAX_FILE_BYTES,
+                "max_total_bytes": install_mod.MAX_TOTAL_BYTES,
+                "max_depth": install_mod.MAX_DEPTH,
+                "max_requests": install_mod.MAX_REQUESTS,
+                "max_seconds": install_mod.MAX_SECONDS,
+            },
+            "plan_digest": plan_digest,
+            "writes": False,
+            "network": "disabled",
+        }
+        return project, home, home_source, project_id, repository, commit_sha, skill_path, payload
+
+    def _skills_quarantine_preview(self, params: dict[str, Any]) -> dict[str, Any]:
+        _check_allowed_params(params, frozenset({"project_path", "repository", "commit_sha", "skill_path", "home"}))
+        _, _, _, _, _, _, _, payload = self._inspect_skill_quarantine_plan(params)
+        return payload
+
+    def _skills_quarantine_execute(self, params: dict[str, Any]) -> dict[str, Any]:
+        if not (self.allow_online and self.allow_writes):
+            raise _RpcError(ERR_METHOD_NOT_FOUND, "Skill quarantine download requires consented online and approved write modes.")
+        from owlog import install as install_mod
+
+        _check_allowed_params(
+            params,
+            frozenset({"project_path", "repository", "commit_sha", "skill_path", "home", "expected_plan_digest"}),
+        )
+        expected_digest = _req_str(params, "expected_plan_digest", max_len=64)
+        if not _SHA256_HEX.fullmatch(expected_digest):
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'expected_plan_digest' must be a 64-char hex digest.")
+
+        preview_params = {k: v for k, v in params.items() if k != "expected_plan_digest"}
+        project, home, home_source, project_id, repository, commit_sha, skill_path, plan = (
+            self._inspect_skill_quarantine_plan(preview_params)
+        )
+        if plan["plan_digest"] != expected_digest:
+            raise _RpcError(
+                ERR_STALE_PREVIEW,
+                "Quarantine download parameters changed since consent preview.",
+                {"category": "stale_preview"},
+            )
+
+        q_transport = (
+            (lambda url, **_kw: self._online_transport(url))
+            if self._online_transport is not None
+            else None
+        )
+        staged = install_mod.quarantine(
+            home,
+            project,
+            repository=repository,
+            commit_sha=commit_sha,
+            skill_path=skill_path,
+            transport=q_transport,
+        )
+        return {
+            "home": str(home),
+            "home_source": home_source,
+            "project_path": plan["project_path"],
+            "project_id": project_id,
+            "digest": staged["digest"],
+            "name": staged["name"],
+            "repository": staged["repository"],
+            "commit_sha": staged["commit_sha"],
+            "skill_path": staged["skill_path"],
+            "license_name": staged["license_name"],
+            "license_status": staged["license_status"],
+            "security": staged["security"],
+            "findings": list(staged["findings"]),
+            "self_contained": bool(staged["self_contained"]),
+            "install_allowed": bool(staged["install_allowed"]),
+            "file_count": int(staged["file_count"]),
+            "requests": int(staged.get("requests", 0)),
+            "writes": True,
+            "network": "enabled",
+        }
+
+    def _inspect_skill_candidate(
+        self,
+        params: dict[str, Any],
+    ) -> tuple[Path, Path, str, str, str, str, dict[str, Any]]:
+        from owlog import install as install_mod
+
+        project = _resolve_project_dir(_req_str(params, "project_path"))
+        assert project is not None
+        home, home_source = _resolve_read_home(_opt_str(params, "home"), project)
+        if not home.exists():
+            raise OwlogError(Exit.UNREGISTERED, "This directory is not a registered project.")
+        reg = load_bound_project(home, project)
+        if reg is None:
+            raise OwlogError(Exit.UNREGISTERED, "This directory is not a registered project.")
+        project_id = reg.project_id
+
+        digest = _req_str(params, "digest", max_len=64).strip().lower()
+        if not _SHA256_HEX.fullmatch(digest):
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'digest' must be a 64-char SHA-256 hex string.")
+        agent = _opt_str(params, "agent", max_len=32, allow_empty=True) or ""
+        if agent and agent not in install_mod.DESTINATIONS:
+            raise OwlogError(
+                Exit.USAGE,
+                "Unsupported skill target assistant. Choose antigravity, codex, claude, grok, or gemini.",
+            )
+
+        manifest = install_mod._load_manifest(home, project_id, digest)
+        preview_rep = install_mod.preview(home, project, digest=digest, agent=agent)
+        q_dir = install_mod._quarantine_dir(home, project_id, digest)
+
+        # Build inert plain-text file previews (bounded, never executed or rendered as HTML)
+        file_rows: list[dict[str, Any]] = []
+        for item in manifest["files"]:
+            rel = str(item["path"])
+            fpath = q_dir / rel
+            excerpt = ""
+            try:
+                raw_text = fpath.read_text(encoding="utf-8")
+                safe_text = sanitize_error_text(raw_text)
+                excerpt = safe_text[:4000] + ("\n... [truncated for preview]" if len(safe_text) > 4000 else "")
+            except (OSError, UnicodeError):
+                excerpt = "[unreadable text]"
+            file_rows.append(
+                {
+                    "path": rel,
+                    "sha256": item["sha256"],
+                    "bytes": int(item["bytes"]),
+                    "executable": bool(item.get("executable")),
+                    "excerpt": excerpt,
+                }
+            )
+
+        passed_checks = [
+            f"Pinned commit verified ({manifest['commit_sha'][:12]})",
+            f"SHA-256 manifest verified across {len(manifest['files'])} file(s)",
+            "Bounded file count, size, and directory depth checks passed",
+            "No symlinks, submodules, path traversal, or case collisions",
+        ]
+        warnings: list[str] = []
+        rejected_reasons: list[str] = []
+        unknown_items = [
+            "Static inspection is not a guarantee of complete safety; review the inert text before approving.",
+            "License detection is automated metadata analysis, not legal advice.",
+            "Installing a project skill does not prove an assistant has loaded it in a live session.",
+        ]
+
+        if manifest["license_status"] == "known-permissive":
+            passed_checks.append(f"Permissive license marker detected ({manifest['license_name']})")
+        else:
+            rejected_reasons.append(
+                f"License check failed ({manifest['license_status']}: {manifest['license_name']})."
+            )
+
+        if manifest["security"] == "no-known-blocker":
+            passed_checks.append("No blocked prompt-injection, credential, or destructive patterns detected")
+        elif manifest["security"] == "review":
+            warnings.append("Static scan flagged patterns requiring human review before approval.")
+        else:
+            rejected_reasons.append(f"Static security check rejected this candidate ({manifest['security']}).")
+
+        if manifest["self_contained"]:
+            passed_checks.append("Skill directory is self-contained (no external relative references)")
+        else:
+            rejected_reasons.append("Skill references external files or undeclared dependencies outside its folder.")
+
+        for finding in manifest["findings"]:
+            if finding in {"unsupported-file", "external-reference"} or manifest["security"] == "blocked":
+                if finding not in rejected_reasons:
+                    rejected_reasons.append(f"Finding: {finding}")
+            else:
+                warnings.append(f"Review finding: {finding}")
+
+        # Shared ownership & destination state assessment
+        target_dest = f"{install_mod.DESTINATIONS[agent]}/{manifest['name']}" if agent else ""
+        parent_rel = install_mod.DESTINATIONS[agent] if agent else ""
+        shared_hosts = list(install_mod.SHARED_DESTINATIONS.get(parent_rel, ())) if parent_rel else []
+        inventory = install_mod._read_inventory(home, project_id)
+        managed = install_mod._managed_entry(inventory, target_dest) if target_dest else None
+        existing_owners = list(install_mod._entry_owners(managed)) if managed is not None else []
+        existing_digest = str(managed.get("digest", "")) if managed is not None else ""
+        dest_abs = (project / target_dest) if target_dest else None
+
+        same_digest_attach = False
+        conflicting_owner_block = False
+        unmanaged_conflict = False
+        modified_install_block = False
+        dest_state = "absent"
+        shared_warning = ""
+        blocking_reason = ""
+
+        if agent and dest_abs is not None:
+            if managed is not None:
+                intact = dest_abs.exists() and install_mod._matches_entry(dest_abs, managed)
+                other_owners = [o for o in existing_owners if o != agent]
+                if not intact:
+                    dest_state = "modified"
+                    modified_install_block = True
+                    blocking_reason = "Existing installed skill files were modified on disk. Owlog preserved them and refused to overwrite."
+                elif existing_digest == digest:
+                    dest_state = "same_digest"
+                    same_digest_attach = agent not in existing_owners
+                    if other_owners:
+                        names = ", ".join(_FRIENDLY_HOST_NAMES.get(o, o) for o in other_owners)
+                        shared_warning = (
+                            f"{target_dest} is already installed at this exact revision for {names}. "
+                            f"Approving attaches {_FRIENDLY_HOST_NAMES.get(agent, agent)} as a co-owner without rewriting files."
+                        )
+                elif other_owners:
+                    dest_state = "conflicting_owner_revision"
+                    conflicting_owner_block = True
+                    names = ", ".join(_FRIENDLY_HOST_NAMES.get(o, o) for o in other_owners)
+                    blocking_reason = (
+                        f"Shared destination {target_dest} is installed at a different revision for {names}. "
+                        "Detach the other assistant first before replacing it."
+                    )
+                else:
+                    dest_state = "update_single_owner"
+            elif dest_abs.exists():
+                dest_state = "unmanaged_exists"
+                unmanaged_conflict = True
+                blocking_reason = f"Destination {target_dest} already exists and is not managed by OwlogBrain. Refusing to overwrite."
+            else:
+                dest_state = "absent"
+                if len(shared_hosts) > 1:
+                    other = [h for h in shared_hosts if h != agent]
+                    names = ", ".join(_FRIENDLY_HOST_NAMES.get(o, o) for o in other)
+                    shared_warning = (
+                        f"{parent_rel} is shared with {names}. Owlog tracks ownership per assistant so removing one will not silently remove another's ownership."
+                    )
+
+        if not manifest["install_allowed"] and not blocking_reason:
+            blocking_reason = "This quarantined skill did not pass automatic installation safety and license checks."
+        if not agent and not blocking_reason:
+            blocking_reason = "Select a supported assistant destination before approving installation."
+
+        can_approve = bool(
+            agent
+            and manifest["install_allowed"] is True
+            and not conflicting_owner_block
+            and not unmanaged_conflict
+            and not modified_install_block
+        )
+
+        canonical_proj = canonical_project_path(project)
+        digest_input = {
+            "project_path": canonical_proj,
+            "project_id": project_id,
+            "agent": agent,
+            "repository": manifest["repository"],
+            "commit_sha": manifest["commit_sha"],
+            "skill_path": manifest["skill_path"],
+            "name": manifest["name"],
+            "digest": manifest["digest"],
+            "destination": target_dest,
+            "license_status": manifest["license_status"],
+            "security": manifest["security"],
+            "findings": list(manifest["findings"]),
+            "existing_owners": existing_owners,
+            "existing_digest": existing_digest,
+            "dest_state": dest_state,
+        }
+        approval_preview_digest = hashlib.sha256(
+            json.dumps(digest_input, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+        payload = {
+            "home": str(home),
+            "home_source": home_source,
+            "project_path": canonical_proj,
+            "project_id": project_id,
+            "digest": manifest["digest"],
+            "name": manifest["name"],
+            "repository": manifest["repository"],
+            "commit_sha": manifest["commit_sha"],
+            "tree_sha": manifest["tree_sha"],
+            "skill_path": manifest["skill_path"],
+            "target_agent": agent,
+            "target_destination": target_dest,
+            "adapter_note": self._skill_adapter_note(agent) if agent else "",
+            "license_name": manifest["license_name"],
+            "license_status": manifest["license_status"],
+            "security": manifest["security"],
+            "findings": list(manifest["findings"]),
+            "self_contained": bool(manifest["self_contained"]),
+            "install_allowed": bool(manifest["install_allowed"]),
+            "passed_checks": passed_checks,
+            "warnings": warnings,
+            "rejected_reasons": rejected_reasons,
+            "unknown_items": unknown_items,
+            "files": file_rows,
+            "shared_impact": {
+                "is_shared_destination": len(shared_hosts) > 1,
+                "shared_hosts": shared_hosts,
+                "existing_owners": existing_owners,
+                "existing_digest": existing_digest,
+                "same_digest_attach": same_digest_attach,
+                "conflicting_owner_block": conflicting_owner_block,
+                "warning": shared_warning,
+            },
+            "destination_state": dest_state,
+            "can_approve_and_install": can_approve,
+            "blocking_reason": blocking_reason,
+            "approval_preview_digest": approval_preview_digest,
+            "inspection_disclaimer": preview_rep.get("inspection", "static text scan, not a safety guarantee"),
+            "writes": False,
+            "network": "disabled",
+        }
+        return project, home, home_source, project_id, digest, agent, payload
+
+    def _skills_inspect(self, params: dict[str, Any]) -> dict[str, Any]:
+        _check_allowed_params(params, frozenset({"project_path", "digest", "agent", "home"}))
+        _, _, _, _, _, _, payload = self._inspect_skill_candidate(params)
+        return payload
+
+    def _skills_install_apply(self, params: dict[str, Any]) -> dict[str, Any]:
+        if not self.allow_writes:
+            raise _RpcError(ERR_METHOD_NOT_FOUND, "Write methods are disabled in read-only mode.")
+        from owlog import install as install_mod
+
+        _check_allowed_params(
+            params,
+            frozenset({"project_path", "digest", "agent", "home", "expected_preview_digest"}),
+        )
+        expected_digest = _req_str(params, "expected_preview_digest", max_len=64)
+        if not _SHA256_HEX.fullmatch(expected_digest):
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'expected_preview_digest' must be a 64-char hex digest.")
+        agent = _req_str(params, "agent", max_len=32).strip()
+        if agent not in install_mod.DESTINATIONS:
+            raise OwlogError(
+                Exit.USAGE,
+                "Unsupported skill target assistant. Choose antigravity, codex, claude, grok, or gemini.",
+            )
+
+        preview_params = {k: v for k, v in params.items() if k != "expected_preview_digest"}
+        project, home, home_source, project_id, digest, _, inspected = self._inspect_skill_candidate(preview_params)
+        if inspected["approval_preview_digest"] != expected_digest:
+            raise _RpcError(
+                ERR_STALE_PREVIEW,
+                "Quarantined content or installation destination changed since review. Please re-inspect before approving.",
+                {"category": "stale_preview"},
+            )
+        if not inspected["can_approve_and_install"]:
+            raise OwlogError(
+                Exit.PATH,
+                inspected["blocking_reason"] or "This skill cannot be installed in its current state.",
+            )
+
+        # Record explicit approval bound to digest/agent if not already recorded, then install atomically.
+        approval_file = install_mod._approval_path(home, project_id, digest, agent)
+        if not approval_file.exists():
+            install_mod.approve(home, project, digest=digest, agent=agent, decision="explicit")
+        installed = install_mod.install(home, project, digest=digest, agent=agent)
+        return {
+            "home": str(home),
+            "home_source": home_source,
+            "project_path": inspected["project_path"],
+            "project_id": project_id,
+            "action": installed["action"],
+            "digest": installed["digest"],
+            "destination": installed["destination"],
+            "owners": list(installed["owners"]),
+            "verified": bool(installed["verified"]),
+            "writes": installed["action"] != "unchanged",
+        }
+
+    def _inspect_skill_manage(
+        self,
+        params: dict[str, Any],
+    ) -> tuple[Path, Path, str, str, str, str, str, dict[str, Any]]:
+        from owlog import install as install_mod
+
+        project = _resolve_project_dir(_req_str(params, "project_path"))
+        assert project is not None
+        home, home_source = _resolve_read_home(_opt_str(params, "home"), project)
+        if not home.exists():
+            raise OwlogError(Exit.UNREGISTERED, "This directory is not a registered project.")
+        reg = load_bound_project(home, project)
+        if reg is None:
+            raise OwlogError(Exit.UNREGISTERED, "This directory is not a registered project.")
+        project_id = reg.project_id
+
+        destination = _req_str(params, "destination", max_len=240).strip()
+        operation = _req_str(params, "operation", max_len=16).strip()
+        if operation not in {"rollback", "remove"}:
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'operation' must be rollback or remove.")
+        agent = _opt_str(params, "agent", max_len=32, allow_empty=True) or ""
+        if agent and agent not in install_mod.DESTINATIONS:
+            raise OwlogError(Exit.USAGE, "Assistant must be codex, claude, grok, antigravity, or gemini.")
+
+        inventory = install_mod._read_inventory(home, project_id)
+        entry = install_mod._managed_entry(inventory, destination)
+        if entry is None:
+            raise OwlogError(Exit.PATH, "That destination is not an Owlog-managed skill.")
+
+        owners = list(install_mod._entry_owners(entry))
+        current_path = project / destination
+        install_mod._inside(project, current_path)
+        intact = (not current_path.exists()) or install_mod._matches_entry(current_path, entry)
+        previous_digest = entry.get("previous_digest") or ""
+
+        can_apply = False
+        blocking_reason = ""
+        planned_action = "blocked"
+        remaining_owners: list[str] = []
+
+        if not intact:
+            blocking_reason = "Installed skill files were modified outside OwlogBrain. They will be left in place."
+        elif operation == "rollback":
+            if len(owners) > 1:
+                names = ", ".join(_FRIENDLY_HOST_NAMES.get(o, o) for o in owners)
+                blocking_reason = (
+                    f"Shared skill destination is owned by multiple assistants ({names}). "
+                    "Detach other owners first before rolling back."
+                )
+            else:
+                planned_action = "restore_revision" if previous_digest else "remove_on_rollback"
+                can_apply = True
+        else:  # remove
+            if len(owners) > 1 and not agent:
+                names = ", ".join(_FRIENDLY_HOST_NAMES.get(o, o) for o in owners)
+                blocking_reason = (
+                    f"Shared skill destination is owned by multiple assistants ({names}). "
+                    "Select one assistant to detach without affecting the other."
+                )
+            elif agent and agent not in owners:
+                blocking_reason = f"Assistant '{agent}' does not own {destination}."
+            else:
+                remaining_owners = [o for o in owners if o != agent] if agent else []
+                planned_action = "detach_owner" if remaining_owners else "remove_files"
+                can_apply = True
+
+        canonical_proj = canonical_project_path(project)
+        digest_input = {
+            "project_path": canonical_proj,
+            "project_id": project_id,
+            "destination": destination,
+            "operation": operation,
+            "agent": agent,
+            "entry_digest": entry.get("digest", ""),
+            "previous_digest": previous_digest,
+            "owners": owners,
+            "intact": intact,
+            "planned_action": planned_action,
+        }
+        preview_digest = hashlib.sha256(
+            json.dumps(digest_input, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+        payload = {
+            "home": str(home),
+            "home_source": home_source,
+            "project_path": canonical_proj,
+            "project_id": project_id,
+            "name": entry.get("name", Path(destination).name),
+            "destination": destination,
+            "operation": operation,
+            "agent": agent,
+            "owners": owners,
+            "remaining_owners": remaining_owners,
+            "current_digest": entry.get("digest", ""),
+            "previous_digest": previous_digest or None,
+            "integrity_match": intact,
+            "planned_action": planned_action,
+            "can_apply": can_apply,
+            "blocking_reason": blocking_reason,
+            "preview_digest": preview_digest,
+            "writes": False,
+        }
+        return project, home, home_source, project_id, destination, operation, agent, payload
+
+    def _skills_manage_preview(self, params: dict[str, Any]) -> dict[str, Any]:
+        _check_allowed_params(params, frozenset({"project_path", "destination", "operation", "agent", "home"}))
+        _, _, _, _, _, _, _, payload = self._inspect_skill_manage(params)
+        return payload
+
+    def _skills_manage_apply(self, params: dict[str, Any]) -> dict[str, Any]:
+        if not self.allow_writes:
+            raise _RpcError(ERR_METHOD_NOT_FOUND, "Write methods are disabled in read-only mode.")
+        from owlog import install as install_mod
+
+        _check_allowed_params(
+            params,
+            frozenset({"project_path", "destination", "operation", "agent", "home", "expected_preview_digest"}),
+        )
+        expected_digest = _req_str(params, "expected_preview_digest", max_len=64)
+        if not _SHA256_HEX.fullmatch(expected_digest):
+            raise _RpcError(ERR_INVALID_PARAMS, "Parameter 'expected_preview_digest' must be a 64-char hex digest.")
+
+        preview_params = {k: v for k, v in params.items() if k != "expected_preview_digest"}
+        project, home, home_source, project_id, destination, operation, agent, preview = (
+            self._inspect_skill_manage(preview_params)
+        )
+        if preview["preview_digest"] != expected_digest:
+            raise _RpcError(
+                ERR_STALE_PREVIEW,
+                "Installed skill state changed since preview. Please review a fresh preview.",
+                {"category": "stale_preview"},
+            )
+        if not preview["can_apply"]:
+            raise OwlogError(
+                Exit.PATH,
+                preview["blocking_reason"] or "This skill operation cannot be applied in its current state.",
+            )
+
+        if operation == "rollback":
+            res = install_mod.rollback(home, project, destination=destination)
+        else:
+            res = install_mod.remove(home, project, destination=destination, agent=agent)
+
+        return {
+            "home": str(home),
+            "home_source": home_source,
+            "project_path": preview["project_path"],
+            "project_id": project_id,
+            "action": res["action"],
+            "destination": res["destination"],
+            "restored": res.get("restored"),
+            "removed_agent": res.get("removed_agent"),
+            "remaining_owners": res.get("remaining_owners", []),
+            "writes": True,
         }
 
 

@@ -9,10 +9,12 @@ concurrent hostile co-writers inside a shared project directory.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
+import signal
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -102,6 +104,40 @@ _EXPLICIT = "explicit"
 _BLOB_MODES = frozenset({"100644", "100755"})
 
 
+@contextlib.contextmanager
+def _defer_sigterm():
+    """Defer POSIX SIGTERM during a short local atomic commit so cancellation cannot tear files."""
+    if IS_WINDOWS or not hasattr(signal, "SIGTERM"):
+        yield
+        return
+    received = False
+    try:
+        previous = signal.getsignal(signal.SIGTERM)
+    except ValueError:
+        # Not on the main thread; skip signal registration.
+        yield
+        return
+
+    def _on_term(_signum, _frame):
+        nonlocal received
+        received = True
+
+    try:
+        signal.signal(signal.SIGTERM, _on_term)
+    except (OSError, ValueError):
+        yield
+        return
+    try:
+        yield
+    finally:
+        try:
+            signal.signal(signal.SIGTERM, previous)
+        except (OSError, ValueError):
+            pass
+        if received:
+            raise SystemExit(143)
+
+
 def quarantine(
     home: Path,
     project: Path,
@@ -170,20 +206,29 @@ def quarantine(
                 license_text = item["text"]
                 break
     project_id = path_project_id(root)
-    staged = _stage(
-        home,
-        project_id,
-        owner,
-        repo,
-        commit_sha,
-        skill_path,
-        files,
-        extra_files,
-        license_text,
-        tree_sha,
-    )
-    staged["requests"] = state.requests
-    _audit(home, "skills-quarantine", project_id, staged["digest"], f"{owner}/{repo} {skill_path}", [skill_path])
+    with _defer_sigterm():
+        with exclusive(home):
+            staged = _stage(
+                home,
+                project_id,
+                owner,
+                repo,
+                commit_sha,
+                skill_path,
+                files,
+                extra_files,
+                license_text,
+                tree_sha,
+            )
+            staged["requests"] = state.requests
+            _audit(
+                home,
+                "skills-quarantine",
+                project_id,
+                staged["digest"],
+                f"{owner}/{repo} {skill_path}",
+                [skill_path],
+            )
     return staged
 
 
@@ -743,6 +788,8 @@ def _stage(home, project_id, owner, repo, commit_sha, skill_path, files, extra_f
     partial = directory.with_name(f".partial-{digest[:16]}")
     verify_memory_path(home, partial)
     if partial.exists():
+        if is_link_or_reparse(partial):
+            raise OwlogError(Exit.PATH, "Refusing a symlinked quarantine staging directory.")
         _remove_tree(partial)
     try:
         ensure_dir(partial)
@@ -756,7 +803,7 @@ def _stage(home, project_id, owner, repo, commit_sha, skill_path, files, extra_f
         _write_new(partial / "manifest.json", json.dumps(payload, indent=2, sort_keys=True).encode("utf-8"))
         set_path_mode(partial, 0o700)
         partial.rename(directory)
-    except Exception:
+    except BaseException:
         if partial.exists() and not is_link_or_reparse(partial):
             _remove_tree(partial)
         raise

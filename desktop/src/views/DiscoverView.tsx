@@ -14,6 +14,7 @@ import {
 import { Button, ToggleButton, ToggleButtonGroup } from "react-aria-components";
 import { BrandMark } from "../components/BrandMark";
 import { OnlineConsentDialog, type OnlineConsentModalData } from "../components/OnlineConsentDialog";
+import { SkillLifecycleDialog, type SkillDialogRequest } from "../components/SkillLifecycleDialog";
 import { StatusBadge } from "../components/StatusBadge";
 import { friendlyAgentName, translate, type TranslationKey } from "../i18n";
 import type {
@@ -73,6 +74,8 @@ export function DiscoverView({ activeProject, locale }: DiscoverViewProps) {
 
   // Shared consent & loading state
   const [pendingConsent, setPendingConsent] = useState<PendingConsent | null>(null);
+  const [skillDialogReq, setSkillDialogReq] = useState<SkillDialogRequest | null>(null);
+  const [skillBannerMsg, setSkillBannerMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [onlineRunning, setOnlineRunning] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -316,15 +319,47 @@ export function DiscoverView({ activeProject, locale }: DiscoverViewProps) {
             {t("discover.subtitle")}
           </p>
         </div>
-        <StatusBadge tone={result?.online ? "accent" : "ok"}>
-          {result?.online ? (
-            <Globe className="w-3 h-3" aria-hidden="true" />
-          ) : (
-            <GlobeLock className="w-3 h-3" aria-hidden="true" />
+        <div className="flex items-center gap-2 flex-wrap">
+          {activeProject?.exists && (
+            <Button
+              onPress={() => setSkillDialogReq({ kind: "quarantine" })}
+              className="focus-ring px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer interactive-row"
+              style={{
+                backgroundColor: "var(--surface)",
+                borderColor: "var(--border)",
+                color: "var(--text)",
+              }}
+            >
+              {t("discover.quarantinePinnedBtn")}
+            </Button>
           )}
-          {result?.online ? t("discover.onlineBadge") : t("discover.offlineBadge")}
-        </StatusBadge>
+          <StatusBadge tone={result?.online ? "accent" : "ok"}>
+            {result?.online ? (
+              <Globe className="w-3 h-3" aria-hidden="true" />
+            ) : (
+              <GlobeLock className="w-3 h-3" aria-hidden="true" />
+            )}
+            {result?.online ? t("discover.onlineBadge") : t("discover.offlineBadge")}
+          </StatusBadge>
+        </div>
       </div>
+
+      {skillBannerMsg && (
+        <div
+          role="status"
+          className="rounded-lg border px-4 py-2.5 flex items-center justify-between gap-3 text-xs"
+          style={{
+            backgroundColor: "var(--ok-bg)",
+            borderColor: "var(--ok-border)",
+            color: "var(--ok-fg)",
+          }}
+        >
+          <span>{skillBannerMsg}</span>
+          <Button onPress={() => setSkillBannerMsg(null)} className="focus-ring underline cursor-pointer">
+            OK
+          </Button>
+        </div>
+      )}
 
       {/* Sub-navigation tabs */}
       <div
@@ -576,27 +611,45 @@ export function DiscoverView({ activeProject, locale }: DiscoverViewProps) {
                                 {rec.why} · {rec.evidence}
                               </p>
                             </div>
-                            <Button
-                              onPress={() => {
-                                if (isRepo) {
-                                  setReposInput(rec.name);
-                                  setSubTab("repos");
-                                } else if (isMcp) {
-                                  setMcpServerId(rec.name);
-                                  setSubTab("mcp");
-                                } else {
-                                  setSelectedRec(selectedRec?.name === rec.name ? null : rec);
-                                }
-                              }}
-                              className="focus-ring px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer"
-                              style={{
-                                backgroundColor: "var(--surface)",
-                                borderColor: "var(--border)",
-                                color: "var(--text)",
-                              }}
-                            >
-                              {t("discover.inspectDetails")}
-                            </Button>
+                            <div className="flex items-center gap-1.5">
+                              {isSkill && (
+                                <Button
+                                  onPress={() =>
+                                    setSkillDialogReq({
+                                      kind: "quarantine",
+                                      repository: d?.source ?? "",
+                                      commitSha: rec.revision ?? d?.revision ?? "",
+                                      skillPath: d?.skill_path ?? "SKILL.md",
+                                    })
+                                  }
+                                  className="focus-ring px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer"
+                                  style={{ backgroundColor: "var(--accent)", color: "var(--accent-fg)" }}
+                                >
+                                  {t("discover.quarantineSkillAction")}
+                                </Button>
+                              )}
+                              <Button
+                                onPress={() => {
+                                  if (isRepo) {
+                                    setReposInput(rec.name);
+                                    setSubTab("repos");
+                                  } else if (isMcp) {
+                                    setMcpServerId(rec.name);
+                                    setSubTab("mcp");
+                                  } else {
+                                    setSelectedRec(selectedRec?.name === rec.name ? null : rec);
+                                  }
+                                }}
+                                className="focus-ring px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer"
+                                style={{
+                                  backgroundColor: "var(--surface)",
+                                  borderColor: "var(--border)",
+                                  color: "var(--text)",
+                                }}
+                              >
+                                {t("discover.inspectDetails")}
+                              </Button>
+                            </div>
                           </div>
 
                           {d && (
@@ -903,6 +956,16 @@ export function DiscoverView({ activeProject, locale }: DiscoverViewProps) {
         locale={locale}
         onCancel={handleCancelConsent}
         onApprove={() => void handleApproveConsent()}
+      />
+
+      <SkillLifecycleDialog
+        request={skillDialogReq}
+        activeProject={activeProject}
+        locale={locale}
+        onClose={() => setSkillDialogReq(null)}
+        onCompleted={async (msg) => {
+          setSkillBannerMsg(msg);
+        }}
       />
     </div>
   );

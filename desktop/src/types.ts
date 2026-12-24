@@ -305,6 +305,7 @@ export interface DiscoveryRecommendationDetails {
   security?: string;
   overlap?: string;
   source?: string;
+  skill_path?: string;
   revision?: string;
   limitations?: string;
   stars?: number | null;
@@ -493,6 +494,204 @@ export interface RepoInspectResult {
   writes: boolean;
   executed: boolean;
   network: string;
+}
+
+export interface InstalledSkillItem {
+  name: string;
+  repository: string;
+  commit_sha: string;
+  skill_path: string;
+  digest: string;
+  previous_digest: string | null;
+  destination: string;
+  owners: string[];
+  shared_destination: boolean;
+  shared_hosts: string[];
+  installed_at: string;
+  license_name: string;
+  license_status: string;
+  security: string;
+  integrity_match: boolean;
+  integrity_status: "verified" | "modified_or_missing" | string;
+  rollback_allowed: boolean;
+  file_count: number;
+}
+
+export interface QuarantinedSkillSummary {
+  digest: string;
+  name: string;
+  repository: string;
+  commit_sha: string;
+  skill_path: string;
+  license_name: string;
+  license_status: string;
+  security: string;
+  findings: string[];
+  self_contained: boolean;
+  install_allowed: boolean;
+  file_count: number;
+  tampered: boolean;
+  error: string;
+}
+
+export interface SkillsListResult {
+  project_path: string;
+  project_id: string;
+  installed: InstalledSkillItem[];
+  quarantined: QuarantinedSkillSummary[];
+  supported_agents: string[];
+  note: string;
+  writes: boolean;
+  network: string;
+}
+
+export interface SkillsVerifyResult {
+  project_path: string;
+  results: Array<{ destination: string; digest: string; match: boolean }>;
+  all_verified: boolean;
+  writes: boolean;
+  network: string;
+}
+
+export interface SkillQuarantineLimits {
+  max_files: number;
+  max_file_bytes: number;
+  max_total_bytes: number;
+  max_depth: number;
+  max_requests: number;
+  max_seconds: number;
+}
+
+export interface SkillQuarantinePreview {
+  project_path: string;
+  project_id: string;
+  repository: string;
+  commit_sha: string;
+  skill_path: string;
+  services: OutboundServiceNotice[];
+  never_transmitted: string[];
+  limits: SkillQuarantineLimits;
+  plan_digest: string;
+  consent_token: string;
+  consent_expires_in_secs: number;
+  writes: boolean;
+  network: string;
+}
+
+export interface SkillQuarantineResult {
+  project_path: string;
+  project_id: string;
+  digest: string;
+  name: string;
+  repository: string;
+  commit_sha: string;
+  skill_path: string;
+  license_name: string;
+  license_status: string;
+  security: string;
+  findings: string[];
+  self_contained: boolean;
+  install_allowed: boolean;
+  file_count: number;
+  requests: number;
+  writes: boolean;
+  network: string;
+}
+
+export interface QuarantinedSkillFile {
+  path: string;
+  sha256: string;
+  bytes: number;
+  executable: boolean;
+  excerpt: string;
+}
+
+export interface SkillSharedImpact {
+  is_shared_destination: boolean;
+  shared_hosts: string[];
+  existing_owners: string[];
+  existing_digest: string;
+  same_digest_attach: boolean;
+  conflicting_owner_block: boolean;
+  warning: string;
+}
+
+export interface SkillInspectReport {
+  project_path: string;
+  project_id: string;
+  digest: string;
+  name: string;
+  repository: string;
+  commit_sha: string;
+  tree_sha: string;
+  skill_path: string;
+  target_agent: string;
+  target_destination: string;
+  adapter_note: string;
+  license_name: string;
+  license_status: string;
+  security: string;
+  findings: string[];
+  self_contained: boolean;
+  install_allowed: boolean;
+  passed_checks: string[];
+  warnings: string[];
+  rejected_reasons: string[];
+  unknown_items: string[];
+  files: QuarantinedSkillFile[];
+  shared_impact: SkillSharedImpact;
+  destination_state: string;
+  can_approve_and_install: boolean;
+  blocking_reason: string;
+  approval_preview_digest: string;
+  approval_token: string | null;
+  approval_expires_in_secs: number | null;
+  inspection_disclaimer: string;
+  writes: boolean;
+  network: string;
+}
+
+export interface SkillInstallResult {
+  project_path: string;
+  project_id: string;
+  action: string;
+  digest: string;
+  destination: string;
+  owners: string[];
+  verified: boolean;
+  writes: boolean;
+}
+
+export interface SkillManagePreview {
+  project_path: string;
+  project_id: string;
+  name: string;
+  destination: string;
+  operation: "rollback" | "remove";
+  agent: string;
+  owners: string[];
+  remaining_owners: string[];
+  current_digest: string;
+  previous_digest: string | null;
+  integrity_match: boolean;
+  planned_action: string;
+  can_apply: boolean;
+  blocking_reason: string;
+  preview_digest: string;
+  approval_token: string | null;
+  approval_expires_in_secs: number | null;
+  writes: boolean;
+}
+
+export interface SkillManageResult {
+  project_path: string;
+  project_id: string;
+  action: string;
+  destination: string;
+  restored: string | null;
+  removed_agent: string | null;
+  remaining_owners: string[];
+  writes: boolean;
 }
 
 export interface LaunchPreviewOptions {

@@ -2749,3 +2749,904 @@ pub fn run_repo_inspect(
         ONLINE_DISCOVERY_TIMEOUT,
     )
 }
+
+// --- Phase 11.5.5: Secure Skill Lifecycle Commands ---
+
+fn validate_skill_agent(raw: &str) -> Result<String, WorkerError> {
+    let trimmed = raw.trim();
+    if matches!(trimmed, "antigravity" | "codex" | "claude" | "grok" | "gemini") {
+        return Ok(trimmed.to_string());
+    }
+    Err(WorkerError::new(
+        "UNSUPPORTED_SKILL_AGENT",
+        "Choose a supported skill destination: Google Antigravity, Codex CLI, Claude Code, Grok Build, or Gemini CLI.",
+        "Unsupported assistants cannot receive managed project skills.",
+        vec![],
+    ))
+}
+
+fn validate_sha256_hex(raw: &str, field: &str) -> Result<String, WorkerError> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(trimmed);
+    }
+    Err(WorkerError::new(
+        "INVALID_DIGEST",
+        format!("Invalid {field} format."),
+        "Re-inspect the quarantined skill and try again.",
+        vec![],
+    ))
+}
+
+fn validate_commit_sha(raw: &str) -> Result<String, WorkerError> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.len() == 40 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(trimmed);
+    }
+    Err(WorkerError::new(
+        "INVALID_COMMIT_SHA",
+        "Pinned commit SHA must be 40 hexadecimal characters.",
+        "Enter the full 40-character Git commit SHA.",
+        vec![],
+    ))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledSkillItem {
+    pub name: String,
+    pub repository: String,
+    pub commit_sha: String,
+    pub skill_path: String,
+    pub digest: String,
+    pub previous_digest: Option<String>,
+    pub destination: String,
+    pub owners: Vec<String>,
+    pub shared_destination: bool,
+    pub shared_hosts: Vec<String>,
+    pub installed_at: String,
+    pub license_name: String,
+    pub license_status: String,
+    pub security: String,
+    pub integrity_match: bool,
+    pub integrity_status: String,
+    pub rollback_allowed: bool,
+    pub file_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuarantinedSkillSummary {
+    pub digest: String,
+    pub name: String,
+    pub repository: String,
+    pub commit_sha: String,
+    pub skill_path: String,
+    pub license_name: String,
+    pub license_status: String,
+    pub security: String,
+    pub findings: Vec<String>,
+    pub self_contained: bool,
+    pub install_allowed: bool,
+    pub file_count: u64,
+    pub tampered: bool,
+    pub error: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSkillsListResult {
+    #[allow(dead_code)]
+    home: String,
+    #[allow(dead_code)]
+    home_source: String,
+    project_path: String,
+    project_id: String,
+    installed: Vec<InstalledSkillItem>,
+    quarantined: Vec<QuarantinedSkillSummary>,
+    supported_agents: Vec<String>,
+    note: String,
+    writes: bool,
+    network: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SkillsListResult {
+    pub project_path: String,
+    pub project_id: String,
+    pub installed: Vec<InstalledSkillItem>,
+    pub quarantined: Vec<QuarantinedSkillSummary>,
+    pub supported_agents: Vec<String>,
+    pub note: String,
+    pub writes: bool,
+    pub network: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillVerifyRow {
+    pub destination: String,
+    pub digest: String,
+    #[serde(rename = "match")]
+    pub matched: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSkillsVerifyResult {
+    #[allow(dead_code)]
+    home: String,
+    #[allow(dead_code)]
+    home_source: String,
+    project_path: String,
+    results: Vec<SkillVerifyRow>,
+    all_verified: bool,
+    writes: bool,
+    network: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SkillsVerifyResult {
+    pub project_path: String,
+    pub results: Vec<SkillVerifyRow>,
+    pub all_verified: bool,
+    pub writes: bool,
+    pub network: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillQuarantineLimits {
+    pub max_files: u64,
+    pub max_file_bytes: u64,
+    pub max_total_bytes: u64,
+    pub max_depth: u64,
+    pub max_requests: u64,
+    pub max_seconds: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSkillQuarantinePreview {
+    project_path: String,
+    project_id: String,
+    #[allow(dead_code)]
+    home: String,
+    #[allow(dead_code)]
+    home_source: String,
+    repository: String,
+    commit_sha: String,
+    skill_path: String,
+    services: Vec<OutboundServiceNotice>,
+    never_transmitted: Vec<String>,
+    limits: SkillQuarantineLimits,
+    plan_digest: String,
+    writes: bool,
+    network: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SkillQuarantinePreview {
+    pub project_path: String,
+    pub project_id: String,
+    pub repository: String,
+    pub commit_sha: String,
+    pub skill_path: String,
+    pub services: Vec<OutboundServiceNotice>,
+    pub never_transmitted: Vec<String>,
+    pub limits: SkillQuarantineLimits,
+    pub plan_digest: String,
+    pub consent_token: String,
+    pub consent_expires_in_secs: u64,
+    pub writes: bool,
+    pub network: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSkillQuarantineResult {
+    #[allow(dead_code)]
+    home: String,
+    #[allow(dead_code)]
+    home_source: String,
+    project_path: String,
+    project_id: String,
+    digest: String,
+    name: String,
+    repository: String,
+    commit_sha: String,
+    skill_path: String,
+    license_name: String,
+    license_status: String,
+    security: String,
+    findings: Vec<String>,
+    self_contained: bool,
+    install_allowed: bool,
+    file_count: u64,
+    requests: u64,
+    writes: bool,
+    network: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SkillQuarantineResult {
+    pub project_path: String,
+    pub project_id: String,
+    pub digest: String,
+    pub name: String,
+    pub repository: String,
+    pub commit_sha: String,
+    pub skill_path: String,
+    pub license_name: String,
+    pub license_status: String,
+    pub security: String,
+    pub findings: Vec<String>,
+    pub self_contained: bool,
+    pub install_allowed: bool,
+    pub file_count: u64,
+    pub requests: u64,
+    pub writes: bool,
+    pub network: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuarantinedSkillFile {
+    pub path: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub executable: bool,
+    pub excerpt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkillSharedImpact {
+    pub is_shared_destination: bool,
+    pub shared_hosts: Vec<String>,
+    pub existing_owners: Vec<String>,
+    pub existing_digest: String,
+    pub same_digest_attach: bool,
+    pub conflicting_owner_block: bool,
+    pub warning: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSkillInspectReport {
+    #[allow(dead_code)]
+    home: String,
+    #[allow(dead_code)]
+    home_source: String,
+    project_path: String,
+    project_id: String,
+    digest: String,
+    name: String,
+    repository: String,
+    commit_sha: String,
+    tree_sha: String,
+    skill_path: String,
+    target_agent: String,
+    target_destination: String,
+    adapter_note: String,
+    license_name: String,
+    license_status: String,
+    security: String,
+    findings: Vec<String>,
+    self_contained: bool,
+    install_allowed: bool,
+    passed_checks: Vec<String>,
+    warnings: Vec<String>,
+    rejected_reasons: Vec<String>,
+    unknown_items: Vec<String>,
+    files: Vec<QuarantinedSkillFile>,
+    shared_impact: SkillSharedImpact,
+    destination_state: String,
+    can_approve_and_install: bool,
+    blocking_reason: String,
+    approval_preview_digest: String,
+    inspection_disclaimer: String,
+    writes: bool,
+    network: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SkillInspectReport {
+    pub project_path: String,
+    pub project_id: String,
+    pub digest: String,
+    pub name: String,
+    pub repository: String,
+    pub commit_sha: String,
+    pub tree_sha: String,
+    pub skill_path: String,
+    pub target_agent: String,
+    pub target_destination: String,
+    pub adapter_note: String,
+    pub license_name: String,
+    pub license_status: String,
+    pub security: String,
+    pub findings: Vec<String>,
+    pub self_contained: bool,
+    pub install_allowed: bool,
+    pub passed_checks: Vec<String>,
+    pub warnings: Vec<String>,
+    pub rejected_reasons: Vec<String>,
+    pub unknown_items: Vec<String>,
+    pub files: Vec<QuarantinedSkillFile>,
+    pub shared_impact: SkillSharedImpact,
+    pub destination_state: String,
+    pub can_approve_and_install: bool,
+    pub blocking_reason: String,
+    pub approval_preview_digest: String,
+    pub approval_token: Option<String>,
+    pub approval_expires_in_secs: Option<u64>,
+    pub inspection_disclaimer: String,
+    pub writes: bool,
+    pub network: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSkillInstallResult {
+    #[allow(dead_code)]
+    home: String,
+    #[allow(dead_code)]
+    home_source: String,
+    project_path: String,
+    project_id: String,
+    action: String,
+    digest: String,
+    destination: String,
+    owners: Vec<String>,
+    verified: bool,
+    writes: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SkillInstallResult {
+    pub project_path: String,
+    pub project_id: String,
+    pub action: String,
+    pub digest: String,
+    pub destination: String,
+    pub owners: Vec<String>,
+    pub verified: bool,
+    pub writes: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSkillManagePreview {
+    #[allow(dead_code)]
+    home: String,
+    #[allow(dead_code)]
+    home_source: String,
+    project_path: String,
+    project_id: String,
+    name: String,
+    destination: String,
+    operation: String,
+    agent: String,
+    owners: Vec<String>,
+    remaining_owners: Vec<String>,
+    current_digest: String,
+    previous_digest: Option<String>,
+    integrity_match: bool,
+    planned_action: String,
+    can_apply: bool,
+    blocking_reason: String,
+    preview_digest: String,
+    writes: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SkillManagePreview {
+    pub project_path: String,
+    pub project_id: String,
+    pub name: String,
+    pub destination: String,
+    pub operation: String,
+    pub agent: String,
+    pub owners: Vec<String>,
+    pub remaining_owners: Vec<String>,
+    pub current_digest: String,
+    pub previous_digest: Option<String>,
+    pub integrity_match: bool,
+    pub planned_action: String,
+    pub can_apply: bool,
+    pub blocking_reason: String,
+    pub preview_digest: String,
+    pub approval_token: Option<String>,
+    pub approval_expires_in_secs: Option<u64>,
+    pub writes: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSkillManageResult {
+    #[allow(dead_code)]
+    home: String,
+    #[allow(dead_code)]
+    home_source: String,
+    project_path: String,
+    project_id: String,
+    action: String,
+    destination: String,
+    restored: Option<String>,
+    removed_agent: Option<String>,
+    remaining_owners: Vec<String>,
+    writes: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SkillManageResult {
+    pub project_path: String,
+    pub project_id: String,
+    pub action: String,
+    pub destination: String,
+    pub restored: Option<String>,
+    pub removed_agent: Option<String>,
+    pub remaining_owners: Vec<String>,
+    pub writes: bool,
+}
+
+#[tauri::command]
+pub fn list_project_skills(
+    supervisor: State<'_, WorkerSupervisor>,
+    project_path: String,
+) -> Result<SkillsListResult, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let raw: RawSkillsListResult = supervisor.call_typed(
+        "skills.list",
+        json!({ "project_path": valid_path }),
+        DEFAULT_TIMEOUT,
+    )?;
+    Ok(SkillsListResult {
+        project_path: raw.project_path,
+        project_id: raw.project_id,
+        installed: raw.installed,
+        quarantined: raw.quarantined,
+        supported_agents: raw.supported_agents,
+        note: raw.note,
+        writes: raw.writes,
+        network: raw.network,
+    })
+}
+
+#[tauri::command]
+pub fn verify_project_skills(
+    supervisor: State<'_, WorkerSupervisor>,
+    project_path: String,
+) -> Result<SkillsVerifyResult, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let raw: RawSkillsVerifyResult = supervisor.call_typed(
+        "skills.verify",
+        json!({ "project_path": valid_path }),
+        DEFAULT_TIMEOUT,
+    )?;
+    Ok(SkillsVerifyResult {
+        project_path: raw.project_path,
+        results: raw.results,
+        all_verified: raw.all_verified,
+        writes: raw.writes,
+        network: raw.network,
+    })
+}
+
+#[tauri::command]
+pub fn preview_skill_quarantine(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    project_path: String,
+    repository: String,
+    commit_sha: String,
+    skill_path: String,
+) -> Result<SkillQuarantinePreview, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let valid_sha = validate_commit_sha(&commit_sha)?;
+    let clean_repo = repository.trim();
+    let clean_skill_path = skill_path.trim();
+
+    let raw: RawSkillQuarantinePreview = supervisor.call_typed(
+        "skills.quarantine.preview",
+        json!({
+            "project_path": valid_path,
+            "repository": clean_repo,
+            "commit_sha": valid_sha,
+            "skill_path": clean_skill_path,
+        }),
+        DEFAULT_TIMEOUT,
+    )?;
+
+    let params_digest = ApprovalManager::params_digest(
+        "skills.quarantine.v1",
+        &json!({
+            "repository": raw.repository,
+            "commit_sha": raw.commit_sha,
+            "skill_path": raw.skill_path,
+        }),
+    );
+    let (tok, ttl) = approvals.issue(
+        "skills.quarantine.execute",
+        &raw.project_path,
+        &raw.project_id,
+        &params_digest,
+        &raw.plan_digest,
+    )?;
+
+    Ok(SkillQuarantinePreview {
+        project_path: raw.project_path,
+        project_id: raw.project_id,
+        repository: raw.repository,
+        commit_sha: raw.commit_sha,
+        skill_path: raw.skill_path,
+        services: raw.services,
+        never_transmitted: raw.never_transmitted,
+        limits: raw.limits,
+        plan_digest: raw.plan_digest,
+        consent_token: tok,
+        consent_expires_in_secs: ttl,
+        writes: raw.writes,
+        network: raw.network,
+    })
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn run_skill_quarantine(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    consent_token: String,
+    project_path: String,
+    project_id: String,
+    repository: String,
+    commit_sha: String,
+    skill_path: String,
+    plan_digest: String,
+) -> Result<SkillQuarantineResult, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let valid_sha = validate_commit_sha(&commit_sha)?;
+    let clean_repo = repository.trim();
+    let clean_skill_path = skill_path.trim();
+
+    let params_digest = ApprovalManager::params_digest(
+        "skills.quarantine.v1",
+        &json!({
+            "repository": clean_repo,
+            "commit_sha": valid_sha,
+            "skill_path": clean_skill_path,
+        }),
+    );
+
+    approvals.consume(
+        &consent_token,
+        "skills.quarantine.execute",
+        &valid_path,
+        project_id.trim(),
+        &params_digest,
+        plan_digest.trim(),
+    )?;
+
+    let raw: RawSkillQuarantineResult = supervisor.call_typed_cancellable(
+        "skills.quarantine.execute",
+        json!({
+            "project_path": valid_path,
+            "repository": clean_repo,
+            "commit_sha": valid_sha,
+            "skill_path": clean_skill_path,
+            "expected_plan_digest": plan_digest.trim(),
+        }),
+        ONLINE_DISCOVERY_TIMEOUT,
+    )?;
+
+    Ok(SkillQuarantineResult {
+        project_path: raw.project_path,
+        project_id: raw.project_id,
+        digest: raw.digest,
+        name: raw.name,
+        repository: raw.repository,
+        commit_sha: raw.commit_sha,
+        skill_path: raw.skill_path,
+        license_name: raw.license_name,
+        license_status: raw.license_status,
+        security: raw.security,
+        findings: raw.findings,
+        self_contained: raw.self_contained,
+        install_allowed: raw.install_allowed,
+        file_count: raw.file_count,
+        requests: raw.requests,
+        writes: raw.writes,
+        network: raw.network,
+    })
+}
+
+#[tauri::command]
+pub fn inspect_quarantined_skill(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    project_path: String,
+    digest: String,
+    agent: Option<String>,
+) -> Result<SkillInspectReport, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let valid_digest = validate_sha256_hex(&digest, "quarantine digest")?;
+    let clean_agent = match agent {
+        Some(raw) if !raw.trim().is_empty() => validate_skill_agent(&raw)?,
+        _ => String::new(),
+    };
+
+    let raw: RawSkillInspectReport = supervisor.call_typed(
+        "skills.inspect",
+        json!({
+            "project_path": valid_path,
+            "digest": valid_digest,
+            "agent": clean_agent,
+        }),
+        DEFAULT_TIMEOUT,
+    )?;
+
+    let (approval_token, approval_expires_in_secs) = if raw.can_approve_and_install {
+        let params_digest = ApprovalManager::params_digest(
+            "skills.install.v1",
+            &json!({
+                "digest": raw.digest,
+                "agent": raw.target_agent,
+                "destination": raw.target_destination,
+            }),
+        );
+        let (tok, ttl) = approvals.issue(
+            "skills.install.apply",
+            &raw.project_path,
+            &raw.project_id,
+            &params_digest,
+            &raw.approval_preview_digest,
+        )?;
+        (Some(tok), Some(ttl))
+    } else {
+        (None, None)
+    };
+
+    Ok(SkillInspectReport {
+        project_path: raw.project_path,
+        project_id: raw.project_id,
+        digest: raw.digest,
+        name: raw.name,
+        repository: raw.repository,
+        commit_sha: raw.commit_sha,
+        tree_sha: raw.tree_sha,
+        skill_path: raw.skill_path,
+        target_agent: raw.target_agent,
+        target_destination: raw.target_destination,
+        adapter_note: raw.adapter_note,
+        license_name: raw.license_name,
+        license_status: raw.license_status,
+        security: raw.security,
+        findings: raw.findings,
+        self_contained: raw.self_contained,
+        install_allowed: raw.install_allowed,
+        passed_checks: raw.passed_checks,
+        warnings: raw.warnings,
+        rejected_reasons: raw.rejected_reasons,
+        unknown_items: raw.unknown_items,
+        files: raw.files,
+        shared_impact: raw.shared_impact,
+        destination_state: raw.destination_state,
+        can_approve_and_install: raw.can_approve_and_install,
+        blocking_reason: raw.blocking_reason,
+        approval_preview_digest: raw.approval_preview_digest,
+        approval_token,
+        approval_expires_in_secs,
+        inspection_disclaimer: raw.inspection_disclaimer,
+        writes: raw.writes,
+        network: raw.network,
+    })
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn confirm_skill_install(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    approval_token: String,
+    project_path: String,
+    project_id: String,
+    digest: String,
+    agent: String,
+    destination: String,
+    preview_digest: String,
+) -> Result<SkillInstallResult, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let valid_digest = validate_sha256_hex(&digest, "quarantine digest")?;
+    let valid_agent = validate_skill_agent(&agent)?;
+    let _guard = approvals.mutation_guard()?;
+
+    let params_digest = ApprovalManager::params_digest(
+        "skills.install.v1",
+        &json!({
+            "digest": valid_digest,
+            "agent": valid_agent,
+            "destination": destination.trim(),
+        }),
+    );
+
+    approvals.consume(
+        &approval_token,
+        "skills.install.apply",
+        &valid_path,
+        project_id.trim(),
+        &params_digest,
+        preview_digest.trim(),
+    )?;
+
+    let raw: RawSkillInstallResult = supervisor.call_typed(
+        "skills.install.apply",
+        json!({
+            "project_path": valid_path,
+            "digest": valid_digest,
+            "agent": valid_agent,
+            "expected_preview_digest": preview_digest.trim(),
+        }),
+        DEFAULT_TIMEOUT,
+    )?;
+
+    Ok(SkillInstallResult {
+        project_path: raw.project_path,
+        project_id: raw.project_id,
+        action: raw.action,
+        digest: raw.digest,
+        destination: raw.destination,
+        owners: raw.owners,
+        verified: raw.verified,
+        writes: raw.writes,
+    })
+}
+
+#[tauri::command]
+pub fn preview_skill_manage(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    project_path: String,
+    destination: String,
+    operation: String,
+    agent: Option<String>,
+) -> Result<SkillManagePreview, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let clean_op = operation.trim();
+    if !matches!(clean_op, "rollback" | "remove") {
+        return Err(WorkerError::new(
+            "INVALID_OPERATION",
+            "Unsupported skill management action.",
+            "Choose Roll back or Remove.",
+            vec![],
+        ));
+    }
+    let clean_agent = match agent {
+        Some(raw) if !raw.trim().is_empty() => validate_skill_agent(&raw)?,
+        _ => String::new(),
+    };
+
+    let raw: RawSkillManagePreview = supervisor.call_typed(
+        "skills.manage.preview",
+        json!({
+            "project_path": valid_path,
+            "destination": destination.trim(),
+            "operation": clean_op,
+            "agent": clean_agent,
+        }),
+        DEFAULT_TIMEOUT,
+    )?;
+
+    let (approval_token, approval_expires_in_secs) = if raw.can_apply {
+        let params_digest = ApprovalManager::params_digest(
+            "skills.manage.v1",
+            &json!({
+                "destination": raw.destination,
+                "operation": raw.operation,
+                "agent": raw.agent,
+            }),
+        );
+        let (tok, ttl) = approvals.issue(
+            "skills.manage.apply",
+            &raw.project_path,
+            &raw.project_id,
+            &params_digest,
+            &raw.preview_digest,
+        )?;
+        (Some(tok), Some(ttl))
+    } else {
+        (None, None)
+    };
+
+    Ok(SkillManagePreview {
+        project_path: raw.project_path,
+        project_id: raw.project_id,
+        name: raw.name,
+        destination: raw.destination,
+        operation: raw.operation,
+        agent: raw.agent,
+        owners: raw.owners,
+        remaining_owners: raw.remaining_owners,
+        current_digest: raw.current_digest,
+        previous_digest: raw.previous_digest,
+        integrity_match: raw.integrity_match,
+        planned_action: raw.planned_action,
+        can_apply: raw.can_apply,
+        blocking_reason: raw.blocking_reason,
+        preview_digest: raw.preview_digest,
+        approval_token,
+        approval_expires_in_secs,
+        writes: raw.writes,
+    })
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn confirm_skill_manage(
+    supervisor: State<'_, WorkerSupervisor>,
+    approvals: State<'_, ApprovalManager>,
+    approval_token: String,
+    project_path: String,
+    project_id: String,
+    destination: String,
+    operation: String,
+    agent: Option<String>,
+    preview_digest: String,
+) -> Result<SkillManageResult, WorkerError> {
+    let valid_path = validate_project_path(&project_path)?;
+    let clean_op = operation.trim();
+    if !matches!(clean_op, "rollback" | "remove") {
+        return Err(WorkerError::new(
+            "INVALID_OPERATION",
+            "Unsupported skill management action.",
+            "Choose Roll back or Remove.",
+            vec![],
+        ));
+    }
+    let clean_agent = match agent {
+        Some(raw) if !raw.trim().is_empty() => validate_skill_agent(&raw)?,
+        _ => String::new(),
+    };
+    let _guard = approvals.mutation_guard()?;
+
+    let params_digest = ApprovalManager::params_digest(
+        "skills.manage.v1",
+        &json!({
+            "destination": destination.trim(),
+            "operation": clean_op,
+            "agent": clean_agent,
+        }),
+    );
+
+    approvals.consume(
+        &approval_token,
+        "skills.manage.apply",
+        &valid_path,
+        project_id.trim(),
+        &params_digest,
+        preview_digest.trim(),
+    )?;
+
+    let raw: RawSkillManageResult = supervisor.call_typed(
+        "skills.manage.apply",
+        json!({
+            "project_path": valid_path,
+            "destination": destination.trim(),
+            "operation": clean_op,
+            "agent": clean_agent,
+            "expected_preview_digest": preview_digest.trim(),
+        }),
+        DEFAULT_TIMEOUT,
+    )?;
+
+    Ok(SkillManageResult {
+        project_path: raw.project_path,
+        project_id: raw.project_id,
+        action: raw.action,
+        destination: raw.destination,
+        restored: raw.restored,
+        removed_agent: raw.removed_agent,
+        remaining_owners: raw.remaining_owners,
+        writes: raw.writes,
+    })
+}

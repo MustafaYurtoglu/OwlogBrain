@@ -937,4 +937,232 @@ describe("OwlogBrain Phase 11.4 Desktop UI", () => {
     await waitFor(() => expect(screen.getByText("local-postgres")).toBeInTheDocument());
     await assertNoAxeViolations(container);
   });
+
+  it("completes desktop skill quarantine, inspection, explicit install, and shared-owner detach", async () => {
+    const sha1 = "1".repeat(40);
+    const dig1 = "a".repeat(64);
+    let installed = false;
+    invokeMock.mockImplementation((cmd: string) => {
+      switch (cmd) {
+        case "get_launch_preview_options":
+          return Promise.resolve({ view: null, theme: null, lang: null });
+        case "get_desktop_snapshot":
+          return Promise.resolve(MOCK_SNAPSHOT);
+        case "list_projects":
+          return Promise.resolve(MOCK_PROJECTS);
+        case "get_project_agents":
+          return Promise.resolve(MOCK_AGENTS);
+        case "list_project_skills":
+          return Promise.resolve({
+            project_path: "/tmp/demo-workspace",
+            project_id: "path-1111222233334444",
+            supported_agents: ["antigravity", "codex", "claude", "grok", "gemini"],
+            note: "Only Owlog-managed skills are listed.",
+            writes: false,
+            network: "disabled",
+            quarantined: [],
+            installed: installed
+              ? [
+                  {
+                    name: "clean-checklist",
+                    repository: "acme/skills",
+                    commit_sha: sha1,
+                    skill_path: "skills/clean/SKILL.md",
+                    digest: dig1,
+                    previous_digest: null,
+                    destination: ".agents/skills/clean-checklist",
+                    owners: ["antigravity", "codex"],
+                    shared_destination: true,
+                    shared_hosts: ["codex", "antigravity"],
+                    installed_at: "2026-12-24T00:00:00Z",
+                    license_name: "MIT",
+                    license_status: "known-permissive",
+                    security: "no-known-blocker",
+                    integrity_match: true,
+                    integrity_status: "verified",
+                    rollback_allowed: false,
+                    file_count: 2,
+                  },
+                ]
+              : [],
+          });
+        case "preview_skill_quarantine":
+          return Promise.resolve({
+            project_path: "/tmp/demo-workspace",
+            project_id: "path-1111222233334444",
+            repository: "acme/skills",
+            commit_sha: sha1,
+            skill_path: "skills/clean/SKILL.md",
+            services: [
+              {
+                host: "api.github.com",
+                category: "skills",
+                purpose: "Read pinned commit & tree metadata",
+                transmitted_terms: ["acme/skills", sha1],
+              },
+            ],
+            never_transmitted: ["Raw project files or source code"],
+            limits: { max_files: 20, max_file_bytes: 65536, max_total_bytes: 262144, max_depth: 4, max_requests: 12, max_seconds: 30 },
+            plan_digest: "b".repeat(64),
+            consent_token: "c".repeat(64),
+            consent_expires_in_secs: 120,
+            writes: false,
+            network: "disabled",
+          });
+        case "run_skill_quarantine":
+          return Promise.resolve({
+            project_path: "/tmp/demo-workspace",
+            project_id: "path-1111222233334444",
+            digest: dig1,
+            name: "clean-checklist",
+            repository: "acme/skills",
+            commit_sha: sha1,
+            skill_path: "skills/clean/SKILL.md",
+            license_name: "MIT",
+            license_status: "known-permissive",
+            security: "no-known-blocker",
+            findings: [],
+            self_contained: true,
+            install_allowed: true,
+            file_count: 2,
+            requests: 4,
+            writes: true,
+            network: "enabled",
+          });
+        case "inspect_quarantined_skill":
+          return Promise.resolve({
+            project_path: "/tmp/demo-workspace",
+            project_id: "path-1111222233334444",
+            digest: dig1,
+            name: "clean-checklist",
+            repository: "acme/skills",
+            commit_sha: sha1,
+            tree_sha: "e".repeat(40),
+            skill_path: "skills/clean/SKILL.md",
+            target_agent: "antigravity",
+            target_destination: ".agents/skills/clean-checklist",
+            adapter_note: "Shared .agents/skills destination (with Codex CLI).",
+            license_name: "MIT",
+            license_status: "known-permissive",
+            security: "no-known-blocker",
+            findings: [],
+            self_contained: true,
+            install_allowed: true,
+            passed_checks: ["Pinned commit verified", "Permissive license marker detected (MIT)"],
+            warnings: [],
+            rejected_reasons: [],
+            unknown_items: ["Static inspection is not a guarantee of complete safety."],
+            files: [{ path: "SKILL.md", sha256: dig1, bytes: 120, executable: false, excerpt: "# Clean Checklist" }],
+            shared_impact: {
+              is_shared_destination: true,
+              shared_hosts: ["codex", "antigravity"],
+              existing_owners: [],
+              existing_digest: "",
+              same_digest_attach: false,
+              conflicting_owner_block: false,
+              warning: ".agents/skills is shared with Codex CLI.",
+            },
+            destination_state: "absent",
+            can_approve_and_install: true,
+            blocking_reason: "",
+            approval_preview_digest: "d".repeat(64),
+            approval_token: "f".repeat(64),
+            approval_expires_in_secs: 120,
+            inspection_disclaimer: "static text scan, not a safety guarantee",
+            writes: false,
+            network: "disabled",
+          });
+        case "confirm_skill_install":
+          installed = true;
+          return Promise.resolve({
+            project_path: "/tmp/demo-workspace",
+            project_id: "path-1111222233334444",
+            action: "installed",
+            digest: dig1,
+            destination: ".agents/skills/clean-checklist",
+            owners: ["antigravity"],
+            verified: true,
+            writes: true,
+          });
+        case "preview_skill_manage":
+          return Promise.resolve({
+            project_path: "/tmp/demo-workspace",
+            project_id: "path-1111222233334444",
+            name: "clean-checklist",
+            destination: ".agents/skills/clean-checklist",
+            operation: "remove",
+            agent: "codex",
+            owners: ["antigravity", "codex"],
+            remaining_owners: ["antigravity"],
+            current_digest: dig1,
+            previous_digest: null,
+            integrity_match: true,
+            planned_action: "detach_owner",
+            can_apply: true,
+            blocking_reason: "",
+            preview_digest: "7".repeat(64),
+            approval_token: "6".repeat(64),
+            approval_expires_in_secs: 120,
+            writes: false,
+          });
+        case "confirm_skill_manage":
+          return Promise.resolve({
+            project_path: "/tmp/demo-workspace",
+            project_id: "path-1111222233334444",
+            action: "detached",
+            destination: ".agents/skills/clean-checklist",
+            restored: null,
+            removed_agent: "codex",
+            remaining_owners: ["antigravity"],
+            writes: true,
+          });
+        case "cancel_approval":
+          return Promise.resolve(true);
+        default:
+          return Promise.resolve({});
+      }
+    });
+
+    const { container } = render(<App />);
+    await waitFor(() => expect(screen.getByText("demo-workspace")).toBeInTheDocument());
+
+    // 1. Open Agents -> Installed Skills -> Quarantine Pinned Skill
+    fireEvent.click(screen.getByRole("button", { name: "Agents" }));
+    await waitFor(() => expect(screen.getByText("Installed Skills")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Quarantine Pinned Skill…" }));
+
+    fireEvent.change(await screen.findByLabelText("GitHub repository (owner/repo)"), {
+      target: { value: "acme/skills" },
+    });
+    fireEvent.change(screen.getByLabelText("Pinned 40-character commit SHA"), {
+      target: { value: sha1 },
+    });
+    fireEvent.change(screen.getByLabelText("Relative SKILL.md path"), {
+      target: { value: "skills/clean/SKILL.md" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Preview Quarantine Download" }));
+    await waitFor(() => expect(screen.getByText("Approve & Download to Quarantine")).toBeInTheDocument());
+    await assertNoAxeViolations(container);
+
+    // 2. Approve quarantine download -> transitions to Inspection & Explicit Install
+    fireEvent.click(screen.getByRole("button", { name: "Approve & Download to Quarantine" }));
+    await waitFor(() => expect(screen.getByText("Inspect Quarantined Skill")).toBeInTheDocument());
+    expect(screen.getByText("Passed static checks")).toBeInTheDocument();
+    await assertNoAxeViolations(container);
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve & Install Skill" }));
+    await waitFor(() => expect(screen.getByText("Skill approved and installed cleanly.")).toBeInTheDocument());
+
+    // 3. Shared ownership detach for Codex CLI
+    await waitFor(() => expect(screen.getByRole("button", { name: "Detach Codex CLI" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Detach Codex CLI" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Confirm & Detach Assistant" })).toBeInTheDocument());
+    await assertNoAxeViolations(container);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm & Detach Assistant" }));
+    await waitFor(() =>
+      expect(
+        screen.getByText("Assistant ownership detached without removing files used by another assistant.")
+      ).toBeInTheDocument()
+    );
+  });
 });

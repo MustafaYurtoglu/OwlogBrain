@@ -11,7 +11,6 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -217,15 +216,18 @@ impl ActiveWorker {
 pub struct WorkerSupervisor {
     runtime: Result<RuntimePaths, WorkerError>,
     active: Mutex<Option<ActiveWorker>>,
-    /// Non-zero only while a read-only cancellable online RPC is in flight.
-    /// Never set during local writes/mutations so cancellation cannot interrupt mutations.
-    cancellable_pid: AtomicU32,
+    /// Synchronizes mid-flight online cancellation with child reaping so a PID can
+    /// never be signaled after `child.wait()` / handle close (preventing PID reuse).
+    /// Set only while a cancellable online RPC is in flight.
+    cancellable_target: Mutex<Option<u32>>,
 }
 
-struct CancelPidGuard<'a>(&'a AtomicU32);
-impl Drop for CancelPidGuard<'_> {
+struct CancelTargetGuard<'a>(&'a Mutex<Option<u32>>);
+impl Drop for CancelTargetGuard<'_> {
     fn drop(&mut self) {
-        self.0.store(0, Ordering::SeqCst);
+        if let Ok(mut guard) = self.0.lock() {
+            *guard = None;
+        }
     }
 }
 
@@ -234,7 +236,7 @@ impl WorkerSupervisor {
         Self {
             runtime,
             active: Mutex::new(None),
-            cancellable_pid: AtomicU32::new(0),
+            cancellable_target: Mutex::new(None),
         }
     }
 
@@ -265,12 +267,18 @@ impl WorkerSupervisor {
         self.call_typed_internal(method, params, timeout, true)
     }
 
-    /// Actively terminate an in-flight cancellable online call without disturbing mutations.
+    /// Actively terminate an in-flight cancellable online call without disturbing mutations
+    /// or risking PID reuse after child reaping.
     pub fn cancel_active_online(&self) -> bool {
-        let pid = self.cancellable_pid.swap(0, Ordering::SeqCst);
-        if pid == 0 {
+        let mut target = match self.cancellable_target.lock() {
+            Ok(guard) => guard,
+            Err(_) => return false,
+        };
+        let Some(pid) = target.take() else {
             return false;
-        }
+        };
+        // Signal while holding `cancellable_target` so `CancelTargetGuard::drop` cannot
+        // release the worker to `shutdown_gracefully()` / `child.wait()` before signaling completes.
         process_control::signal_cancel_pid(pid);
         true
     }
@@ -299,8 +307,10 @@ impl WorkerSupervisor {
         let call_result = {
             let worker = slot.as_mut().expect("worker initialized");
             let _cancel_guard = if cancellable_online {
-                self.cancellable_pid.store(worker.pid, Ordering::SeqCst);
-                Some(CancelPidGuard(&self.cancellable_pid))
+                if let Ok(mut target) = self.cancellable_target.lock() {
+                    *target = Some(worker.pid);
+                }
+                Some(CancelTargetGuard(&self.cancellable_target))
             } else {
                 None
             };
