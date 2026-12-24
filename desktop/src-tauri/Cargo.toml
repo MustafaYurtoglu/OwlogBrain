@@ -27,3 +27,9 @@ libc = "=0.2.192"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.59.0", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+webview2-com = "=0.39.1"
+windows-core = "=0.62.2"
+
+[profile.release]
+lto = "thin"
+strip = true

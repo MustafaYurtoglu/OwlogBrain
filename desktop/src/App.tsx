@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Component,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderGit2, RefreshCw } from "lucide-react";
 import { Button } from "react-aria-components";
@@ -15,14 +25,72 @@ import type {
   ThemePreference,
   WorkerError,
 } from "./types";
-import { AgentsView } from "./views/AgentsView";
-import { CheckpointsView } from "./views/CheckpointsView";
-import { DiscoverView } from "./views/DiscoverView";
-import { MemoryView } from "./views/MemoryView";
 import { ProjectsView } from "./views/ProjectsView";
-import { SettingsView } from "./views/SettingsView";
+
+const AgentsView = lazy(() => import("./views/AgentsView").then((m) => ({ default: m.AgentsView })));
+const CheckpointsView = lazy(() =>
+  import("./views/CheckpointsView").then((m) => ({ default: m.CheckpointsView }))
+);
+const DiscoverView = lazy(() => import("./views/DiscoverView").then((m) => ({ default: m.DiscoverView })));
+const MemoryView = lazy(() => import("./views/MemoryView").then((m) => ({ default: m.MemoryView })));
+const SettingsView = lazy(() => import("./views/SettingsView").then((m) => ({ default: m.SettingsView })));
 
 type EngineState = "loading" | "ready" | "error";
+
+interface ViewBoundaryProps {
+  resetKey: string;
+  fallbackTitle: string;
+  retryLabel: string;
+  children: ReactNode;
+}
+
+interface ViewBoundaryState {
+  failed: boolean;
+}
+
+class ViewErrorBoundary extends Component<ViewBoundaryProps, ViewBoundaryState> {
+  state: ViewBoundaryState = { failed: false };
+
+  static getDerivedStateFromError(): ViewBoundaryState {
+    return { failed: true };
+  }
+
+  componentDidUpdate(prevProps: ViewBoundaryProps) {
+    if (this.state.failed && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ failed: false });
+    }
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <section
+          role="alert"
+          className="max-w-4xl mx-auto rounded-xl border p-5 flex items-center justify-between gap-4"
+          style={{
+            backgroundColor: "var(--err-bg)",
+            borderColor: "var(--err-border)",
+            color: "var(--err-fg)",
+          }}
+        >
+          <p className="text-xs font-medium">{this.props.fallbackTitle}</p>
+          <Button
+            onPress={() => this.setState({ failed: false })}
+            className="focus-ring shrink-0 px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer"
+            style={{
+              backgroundColor: "var(--surface)",
+              color: "var(--text)",
+              borderColor: "var(--border)",
+            }}
+          >
+            {this.props.retryLabel}
+          </Button>
+        </section>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const THEME_KEY = "owlogbrain.theme";
 const LOCALE_KEY = "owlogbrain.locale";
@@ -89,6 +157,8 @@ export function App() {
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [error, setError] = useState<WorkerError | null>(null);
   const [busy, setBusy] = useState(false);
+  const [snapshotLoading, setSnapshotLoading] = useState(false);
+  const snapshotInFlightRef = useRef(false);
 
   const t = useCallback((k: TranslationKey) => translate(locale, k), [locale]);
 
@@ -102,11 +172,10 @@ export function App() {
     } catch {
       // Ignore storage errors in restricted contexts
     }
+    if (themePref !== "system") return;
     const media = window.matchMedia?.("(prefers-color-scheme: dark)");
     if (!media) return;
-    const listener = () => {
-      if (themePref === "system") applyTheme();
-    };
+    const listener = () => applyTheme();
     media.addEventListener("change", listener);
     return () => media.removeEventListener("change", listener);
   }, [themePref]);
@@ -128,24 +197,51 @@ export function App() {
     }
   }, [sidebarCollapsed]);
 
+  const loadSnapshot = useCallback(async () => {
+    if (snapshotInFlightRef.current) return;
+    snapshotInFlightRef.current = true;
+    setSnapshotLoading(true);
+    try {
+      const snap = await invoke<DesktopSnapshot>("get_desktop_snapshot");
+      setSnapshot(snap);
+    } catch {
+      // Non-blocking: Diagnostics stays nullable if snapshot fails; user can retry via Refresh or Restart Engine.
+    } finally {
+      snapshotInFlightRef.current = false;
+      setSnapshotLoading(false);
+    }
+  }, []);
+
   const loadCoreData = useCallback(async (restart = false, selectProjectId?: string) => {
     setBusy(true);
     setError(null);
     try {
-      const [snap, projList] = await Promise.all([
-        invoke<DesktopSnapshot>(restart ? "restart_engine" : "get_desktop_snapshot"),
-        invoke<ProjectsListResult>("list_projects"),
-      ]);
-      setSnapshot(snap);
-      setProjects(projList.projects);
-      setActiveProjectId((prev) => {
-        if (selectProjectId && projList.projects.some((p) => p.project_id === selectProjectId)) {
-          return selectProjectId;
-        }
-        return prev && projList.projects.some((p) => p.project_id === prev)
-          ? prev
-          : projList.projects[0]?.project_id ?? null;
-      });
+      if (restart) {
+        const snap = await invoke<DesktopSnapshot>("restart_engine");
+        const projList = await invoke<ProjectsListResult>("list_projects");
+        setSnapshot(snap);
+        setProjects(projList.projects);
+        setActiveProjectId((prev) => {
+          if (selectProjectId && projList.projects.some((p) => p.project_id === selectProjectId)) {
+            return selectProjectId;
+          }
+          return prev && projList.projects.some((p) => p.project_id === prev)
+            ? prev
+            : projList.projects[0]?.project_id ?? null;
+        });
+      } else {
+        // Fetch only projects on the critical startup/refresh path so the UI becomes ready immediately.
+        const projList = await invoke<ProjectsListResult>("list_projects");
+        setProjects(projList.projects);
+        setActiveProjectId((prev) => {
+          if (selectProjectId && projList.projects.some((p) => p.project_id === selectProjectId)) {
+            return selectProjectId;
+          }
+          return prev && projList.projects.some((p) => p.project_id === prev)
+            ? prev
+            : projList.projects[0]?.project_id ?? null;
+        });
+      }
       setEngineState("ready");
     } catch (err) {
       setError(normalizeError(err));
@@ -167,6 +263,14 @@ export function App() {
       });
     void loadCoreData(false);
   }, [loadCoreData]);
+
+  // Lazily fetch engine diagnostics snapshot only when Settings needs it.
+  useEffect(() => {
+    if (engineState !== "ready" || snapshot !== null) return;
+    if (activeView === "settings") {
+      void loadSnapshot();
+    }
+  }, [activeView, engineState, snapshot, loadSnapshot]);
 
   // Keyboard navigation shortcuts: Cmd/Ctrl + 1..6 and Cmd/Ctrl + B
   useEffect(() => {
@@ -239,7 +343,12 @@ export function App() {
             <Button
               aria-label={t("engine.refresh")}
               isDisabled={busy}
-              onPress={() => void loadCoreData(false)}
+              onPress={() => {
+                void loadCoreData(false);
+                if (activeView === "settings") {
+                  void loadSnapshot();
+                }
+              }}
               className="focus-ring p-1.5 rounded-md border cursor-pointer interactive-row disabled:opacity-50"
               style={{
                 backgroundColor: "var(--surface)",
@@ -300,45 +409,66 @@ export function App() {
             />
           )}
 
-          {activeView === "memory" && (
-            <MemoryView
-              activeProject={activeProject}
-              locale={locale}
-              onDataChanged={() => loadCoreData(false)}
-            />
-          )}
+          {activeView !== "projects" && (
+            <ViewErrorBoundary
+              resetKey={activeView}
+              fallbackTitle={t("engine.error")}
+              retryLabel={t("engine.retry")}
+            >
+              <Suspense
+                fallback={
+                  <div
+                    aria-busy="true"
+                    className="max-w-4xl mx-auto card rounded-xl p-8 text-[13px]"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    {t("engine.connecting")}
+                  </div>
+                }
+              >
+                {activeView === "memory" && (
+                  <MemoryView
+                    activeProject={activeProject}
+                    locale={locale}
+                    onDataChanged={() => loadCoreData(false)}
+                  />
+                )}
 
-          {activeView === "checkpoints" && (
-            <CheckpointsView
-              activeProject={activeProject}
-              locale={locale}
-              onDataChanged={() => loadCoreData(false)}
-            />
-          )}
+                {activeView === "checkpoints" && (
+                  <CheckpointsView
+                    activeProject={activeProject}
+                    locale={locale}
+                    onDataChanged={() => loadCoreData(false)}
+                  />
+                )}
 
-          {activeView === "agents" && (
-            <AgentsView
-              activeProject={activeProject}
-              fallbackAgents={snapshot?.agents ?? []}
-              locale={locale}
-              onDataChanged={() => loadCoreData(false)}
-            />
-          )}
+                {activeView === "agents" && (
+                  <AgentsView
+                    activeProject={activeProject}
+                    fallbackAgents={snapshot?.agents ?? []}
+                    locale={locale}
+                    onDataChanged={() => loadCoreData(false)}
+                  />
+                )}
 
-          {activeView === "discover" && (
-            <DiscoverView activeProject={activeProject} locale={locale} />
-          )}
+                {activeView === "discover" && (
+                  <DiscoverView activeProject={activeProject} locale={locale} />
+                )}
 
-          {activeView === "settings" && (
-            <SettingsView
-              themePref={themePref}
-              onChangeTheme={setThemePref}
-              locale={locale}
-              onChangeLocale={setLocale}
-              snapshot={snapshot}
-              busy={busy}
-              onRestartEngine={() => void loadCoreData(true)}
-            />
+                {activeView === "settings" && (
+                  <SettingsView
+                    themePref={themePref}
+                    onChangeTheme={setThemePref}
+                    locale={locale}
+                    onChangeLocale={setLocale}
+                    snapshot={snapshot}
+                    snapshotLoading={snapshotLoading}
+                    busy={busy}
+                    onRestartEngine={() => void loadCoreData(true)}
+                  />
+                )}
+              </Suspense>
+            </ViewErrorBoundary>
           )}
         </main>
       </div>

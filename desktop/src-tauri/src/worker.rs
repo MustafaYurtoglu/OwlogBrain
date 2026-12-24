@@ -231,9 +231,14 @@ impl ActiveWorker {
     }
 }
 
+struct SupervisorState {
+    worker: Option<ActiveWorker>,
+    shutting_down: bool,
+}
+
 pub struct WorkerSupervisor {
     runtime: Result<RuntimePaths, WorkerError>,
-    active: Mutex<Option<ActiveWorker>>,
+    active: Mutex<SupervisorState>,
     /// Synchronizes mid-flight online cancellation with child reaping so a PID can
     /// never be signaled after `child.wait()` / handle close (preventing PID reuse).
     /// Set only while a cancellable online RPC is in flight.
@@ -253,7 +258,10 @@ impl WorkerSupervisor {
     pub fn new(runtime: Result<RuntimePaths, WorkerError>) -> Self {
         Self {
             runtime,
-            active: Mutex::new(None),
+            active: Mutex::new(SupervisorState {
+                worker: None,
+                shutting_down: false,
+            }),
             cancellable_target: Mutex::new(None),
         }
     }
@@ -262,6 +270,23 @@ impl WorkerSupervisor {
         match &self.runtime {
             Ok(rt) => rt.source_label.clone(),
             Err(_) => "unavailable".to_string(),
+        }
+    }
+
+    /// Best-effort startup warm-up: spawn and handshake the bundled Python worker
+    /// in parallel with WebView initialization so the first UI RPC returns promptly.
+    /// Serialized under the same mutex as foreground RPCs and `shutdown()`, so it
+    /// can never spawn a duplicate worker or spawn after shutdown has begun.
+    /// Any error is intentionally ignored here so the first foreground IPC call still
+    /// surfaces structured errors to the user through the standard path.
+    pub fn warm_up(&self) {
+        if let Ok(mut state) = self.active.lock() {
+            if state.shutting_down || state.worker.is_some() {
+                return;
+            }
+            if let Ok(worker) = self.spawn_and_initialize() {
+                state.worker = Some(worker);
+            }
         }
     }
 
@@ -308,7 +333,7 @@ impl WorkerSupervisor {
         timeout: Duration,
         cancellable_online: bool,
     ) -> Result<T, WorkerError> {
-        let mut slot = self.active.lock().map_err(|_| {
+        let mut state = self.active.lock().map_err(|_| {
             WorkerError::new(
                 "SUPERVISOR_LOCK",
                 "Engine supervisor state lock was poisoned.",
@@ -317,13 +342,22 @@ impl WorkerSupervisor {
             )
         })?;
 
-        if slot.is_none() {
+        if state.shutting_down {
+            return Err(WorkerError::new(
+                "WORKER_SHUTTING_DOWN",
+                "The local OwlogBrain engine is shutting down.",
+                "Relaunch OwlogBrain.",
+                vec![],
+            ));
+        }
+
+        if state.worker.is_none() {
             let worker = self.spawn_and_initialize()?;
-            *slot = Some(worker);
+            state.worker = Some(worker);
         }
 
         let call_result = {
-            let worker = slot.as_mut().expect("worker initialized");
+            let worker = state.worker.as_mut().expect("worker initialized");
             let _cancel_guard = if cancellable_online {
                 if let Ok(mut target) = self.cancellable_target.lock() {
                     *target = Some(worker.pid);
@@ -341,7 +375,7 @@ impl WorkerSupervisor {
                     "SCHEMA_MISMATCH",
                     format!("Engine response failed typed validation: {err}"),
                     "Ensure the desktop shell and bundled OwlogBrain Python package versions match.",
-                    slot.as_ref().map(|w| w.diagnostics()).unwrap_or_default(),
+                    state.worker.as_ref().map(|w| w.diagnostics()).unwrap_or_default(),
                 )
             }),
             Err(err) => {
@@ -356,7 +390,7 @@ impl WorkerSupervisor {
                         | "WORKER_EXITED"
                 );
                 if fatal {
-                    if let Some(old) = slot.take() {
+                    if let Some(old) = state.worker.take() {
                         old.shutdown_gracefully();
                     }
                 }
@@ -366,7 +400,7 @@ impl WorkerSupervisor {
     }
 
     pub fn restart(&self) -> Result<(), WorkerError> {
-        let mut slot = self.active.lock().map_err(|_| {
+        let mut state = self.active.lock().map_err(|_| {
             WorkerError::new(
                 "SUPERVISOR_LOCK",
                 "Engine supervisor state lock was poisoned.",
@@ -374,17 +408,26 @@ impl WorkerSupervisor {
                 vec![],
             )
         })?;
-        if let Some(old) = slot.take() {
+        if state.shutting_down {
+            return Err(WorkerError::new(
+                "WORKER_SHUTTING_DOWN",
+                "The local OwlogBrain engine is shutting down.",
+                "Relaunch OwlogBrain.",
+                vec![],
+            ));
+        }
+        if let Some(old) = state.worker.take() {
             old.shutdown_gracefully();
         }
         let fresh = self.spawn_and_initialize()?;
-        *slot = Some(fresh);
+        state.worker = Some(fresh);
         Ok(())
     }
 
     pub fn shutdown(&self) {
-        if let Ok(mut slot) = self.active.lock() {
-            if let Some(worker) = slot.take() {
+        if let Ok(mut state) = self.active.lock() {
+            state.shutting_down = true;
+            if let Some(worker) = state.worker.take() {
                 worker.shutdown_gracefully();
             }
         }
@@ -392,7 +435,7 @@ impl WorkerSupervisor {
 
     #[cfg(test)]
     fn active_pid(&self) -> Option<u32> {
-        self.active.lock().ok().and_then(|s| s.as_ref().map(|w| w.pid))
+        self.active.lock().ok().and_then(|s| s.worker.as_ref().map(|w| w.pid))
     }
 
     fn spawn_and_initialize(&self) -> Result<ActiveWorker, WorkerError> {
@@ -751,5 +794,37 @@ mod tests {
         let missing = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("nonexistent-resources");
         let sup = WorkerSupervisor::new(RuntimePaths::from_resources_dir(&missing, "test-cancel"));
         assert!(!sup.cancel_active_online());
+    }
+
+    #[test]
+    fn warm_up_reuses_single_worker_and_blocks_post_shutdown_spawn() {
+        let resources = staged_resources_dir();
+        let rt = RuntimePaths::from_resources_dir(&resources, "warmup-test");
+        let sup = WorkerSupervisor::new(rt);
+
+        sup.warm_up();
+        let first_pid = sup.active_pid().expect("warm_up should initialize worker");
+
+        // Second warm_up and subsequent RPC must reuse the exact same worker PID (no duplicates).
+        sup.warm_up();
+        assert_eq!(sup.active_pid(), Some(first_pid));
+
+        let ver: Value = sup
+            .call_typed("system.version", json!({}), DEFAULT_TIMEOUT)
+            .expect("system.version after warm_up");
+        assert_eq!(ver["protocol_version"], "1.0");
+        assert_eq!(sup.active_pid(), Some(first_pid));
+
+        // After shutdown, neither warm_up nor RPC may spawn a new worker.
+        sup.shutdown();
+        assert!(sup.active_pid().is_none());
+        sup.warm_up();
+        assert!(sup.active_pid().is_none());
+
+        let err = sup
+            .call_typed::<Value>("system.version", json!({}), DEFAULT_TIMEOUT)
+            .unwrap_err();
+        assert_eq!(err.code, "WORKER_SHUTTING_DOWN");
+        assert!(sup.active_pid().is_none());
     }
 }

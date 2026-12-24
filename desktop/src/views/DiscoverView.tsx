@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   AlertTriangle,
@@ -13,9 +13,16 @@ import {
 } from "lucide-react";
 import { Button, ToggleButton, ToggleButtonGroup } from "react-aria-components";
 import { BrandMark } from "../components/BrandMark";
-import { OnlineConsentDialog, type OnlineConsentModalData } from "../components/OnlineConsentDialog";
-import { SkillLifecycleDialog, type SkillDialogRequest } from "../components/SkillLifecycleDialog";
+import type { OnlineConsentModalData } from "../components/OnlineConsentDialog";
+import type { SkillDialogRequest } from "../components/SkillLifecycleDialog";
 import { StatusBadge } from "../components/StatusBadge";
+
+const OnlineConsentDialog = lazy(() =>
+  import("../components/OnlineConsentDialog").then((m) => ({ default: m.OnlineConsentDialog }))
+);
+const SkillLifecycleDialog = lazy(() =>
+  import("../components/SkillLifecycleDialog").then((m) => ({ default: m.SkillLifecycleDialog }))
+);
 import { friendlyAgentName, translate, type TranslationKey } from "../i18n";
 import type {
   DiscoveryRecommendation,
@@ -950,23 +957,31 @@ export function DiscoverView({ activeProject, locale }: DiscoverViewProps) {
         <span>{t("discover.securityNote")}</span>
       </div>
 
-      <OnlineConsentDialog
-        data={consentModalData}
-        busy={loading}
-        locale={locale}
-        onCancel={handleCancelConsent}
-        onApprove={() => void handleApproveConsent()}
-      />
+      {consentModalData && (
+        <Suspense fallback={null}>
+          <OnlineConsentDialog
+            data={consentModalData}
+            busy={loading}
+            locale={locale}
+            onCancel={handleCancelConsent}
+            onApprove={() => void handleApproveConsent()}
+          />
+        </Suspense>
+      )}
 
-      <SkillLifecycleDialog
-        request={skillDialogReq}
-        activeProject={activeProject}
-        locale={locale}
-        onClose={() => setSkillDialogReq(null)}
-        onCompleted={async (msg) => {
-          setSkillBannerMsg(msg);
-        }}
-      />
+      {skillDialogReq && (
+        <Suspense fallback={null}>
+          <SkillLifecycleDialog
+            request={skillDialogReq}
+            activeProject={activeProject}
+            locale={locale}
+            onClose={() => setSkillDialogReq(null)}
+            onCompleted={async (msg) => {
+              setSkillBannerMsg(msg);
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

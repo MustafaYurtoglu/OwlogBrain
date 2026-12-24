@@ -1095,12 +1095,23 @@ fn validate_share_with(raw: Option<String>) -> Result<Option<String>, WorkerErro
     Ok(Some(trimmed.to_string()))
 }
 
+fn folder_picker_title(locale: Option<&str>) -> &'static str {
+    match locale.map(str::trim) {
+        Some("tr") => "Proje klasörü seçin",
+        _ => "Choose a project folder",
+    }
+}
+
 #[tauri::command]
-pub fn pick_project_folder(app: AppHandle) -> Result<Option<String>, WorkerError> {
+pub fn pick_project_folder(
+    app: AppHandle,
+    locale: Option<String>,
+) -> Result<Option<String>, WorkerError> {
+    let title = folder_picker_title(locale.as_deref());
     let (tx, rx) = mpsc::channel();
     app.run_on_main_thread(move || {
         let picked = rfd::FileDialog::new()
-            .set_title("Choose a project folder")
+            .set_title(title)
             .pick_folder()
             .map(|p| p.to_string_lossy().to_string());
         let _ = tx.send(picked);
@@ -3649,4 +3660,18 @@ pub fn confirm_skill_manage(
         remaining_owners: raw.remaining_owners,
         writes: raw.writes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::folder_picker_title;
+
+    #[test]
+    fn folder_picker_title_localizes_tr_and_falls_back_to_en() {
+        assert_eq!(folder_picker_title(Some("tr")), "Proje klasörü seçin");
+        assert_eq!(folder_picker_title(Some(" tr ")), "Proje klasörü seçin");
+        assert_eq!(folder_picker_title(Some("en")), "Choose a project folder");
+        assert_eq!(folder_picker_title(None), "Choose a project folder");
+        assert_eq!(folder_picker_title(Some("fr")), "Choose a project folder");
+    }
 }

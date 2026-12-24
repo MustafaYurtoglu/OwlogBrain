@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { BookmarkPlus, Check, CheckCircle2, Copy, GitBranch, History, X } from "lucide-react";
 import { Button } from "react-aria-components";
 import { BrandMark } from "../components/BrandMark";
-import { CheckpointDialog } from "../components/CheckpointDialog";
 import { StatusBadge } from "../components/StatusBadge";
+
+const CheckpointDialog = lazy(() =>
+  import("../components/CheckpointDialog").then((m) => ({ default: m.CheckpointDialog }))
+);
 import {
   friendlyAgentName,
   localizeCheckpointReason,
@@ -36,6 +39,7 @@ export function CheckpointsView({ activeProject, locale, onDataChanged }: Checkp
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [selectedDetail, setSelectedDetail] = useState<CheckpointDetailResult | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -70,12 +74,26 @@ export function CheckpointsView({ activeProject, locale, onDataChanged }: Checkp
     void load();
   }, [load]);
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleCopy = async () => {
     if (!bundle?.resume_text) return;
     try {
       await navigator.clipboard.writeText(bundle.resume_text);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     } catch {
       // Clipboard API unavailable in restricted test env
     }
@@ -469,14 +487,18 @@ export function CheckpointsView({ activeProject, locale, onDataChanged }: Checkp
         </>
       )}
 
-      <CheckpointDialog
-        isOpen={saveDialogOpen}
-        activeProject={activeProject}
-        defaultPhase={latest?.phase && latest.phase !== "unknown" ? latest.phase : ""}
-        locale={locale}
-        onClose={() => setSaveDialogOpen(false)}
-        onSaved={handleSaved}
-      />
+      {saveDialogOpen && (
+        <Suspense fallback={null}>
+          <CheckpointDialog
+            isOpen={saveDialogOpen}
+            activeProject={activeProject}
+            defaultPhase={latest?.phase && latest.phase !== "unknown" ? latest.phase : ""}
+            locale={locale}
+            onClose={() => setSaveDialogOpen(false)}
+            onSaved={handleSaved}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

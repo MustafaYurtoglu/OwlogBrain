@@ -1,4 +1,4 @@
-import brandMarkUrl from "../assets/brand/owlogbrain-mark.png";
+import brandMarkUrl from "../assets/brand/owlogbrain-mark-128.png";
 
 export function BrandMark({
   size = 26,

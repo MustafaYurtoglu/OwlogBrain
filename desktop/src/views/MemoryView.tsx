@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { CheckCircle2, FileText, History, Pencil, Plus, Search, ShieldAlert, Tag, X } from "lucide-react";
 import { Button, ToggleButton, ToggleButtonGroup } from "react-aria-components";
 import { BrandMark } from "../components/BrandMark";
-import { MemoryDialog } from "../components/MemoryDialog";
 import { StatusBadge } from "../components/StatusBadge";
 import { localizeMemoryScope, localizeMemoryType, translate, type TranslationKey } from "../i18n";
+
+const MemoryDialog = lazy(() =>
+  import("../components/MemoryDialog").then((m) => ({ default: m.MemoryDialog }))
+);
 import type {
   Locale,
   MemoryListResult,
@@ -537,14 +540,18 @@ export function MemoryView({ activeProject, locale, onDataChanged }: MemoryViewP
         </div>
       )}
 
-      <MemoryDialog
-        isOpen={dialogOpen}
-        activeProject={activeProject}
-        editingRecord={editingRecord}
-        locale={locale}
-        onClose={() => setDialogOpen(false)}
-        onSaved={handleMemorySaved}
-      />
+      {dialogOpen && (
+        <Suspense fallback={null}>
+          <MemoryDialog
+            isOpen={dialogOpen}
+            activeProject={activeProject}
+            editingRecord={editingRecord}
+            locale={locale}
+            onClose={() => setDialogOpen(false)}
+            onSaved={handleMemorySaved}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, lazy, Suspense, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   AlertTriangle,
@@ -15,7 +15,6 @@ import {
 } from "lucide-react";
 import { Button } from "react-aria-components";
 import { BrandMark } from "../components/BrandMark";
-import { EnrollmentDialog } from "../components/EnrollmentDialog";
 import { StatusBadge } from "../components/StatusBadge";
 import { translate, type TranslationKey } from "../i18n";
 import type {
@@ -24,6 +23,24 @@ import type {
   ProjectEnrollmentResult,
   ProjectSummary,
 } from "../types";
+
+const EnrollmentDialog = lazy(() =>
+  import("../components/EnrollmentDialog").then((m) => ({ default: m.EnrollmentDialog }))
+);
+
+function renderPathSegments(rawPath: string) {
+  const parts = rawPath.split(/([\\/])/);
+  return parts.map((part, idx) =>
+    part === "\\" || part === "/" ? (
+      <Fragment key={idx}>
+        {part}
+        <wbr />
+      </Fragment>
+    ) : (
+      <Fragment key={idx}>{part}</Fragment>
+    )
+  );
+}
 
 interface ProjectsViewProps {
   projects: ProjectSummary[];
@@ -58,6 +75,20 @@ export function ProjectsView({
   const [applying, setApplying] = useState(false);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+  const activeTokenRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    activeTokenRef.current = preview?.approval_token ?? null;
+  }, [preview]);
+
+  useEffect(() => {
+    return () => {
+      if (activeTokenRef.current) {
+        void invoke("cancel_enrollment_preview", { approvalToken: activeTokenRef.current }).catch(() => {});
+        activeTokenRef.current = null;
+      }
+    };
+  }, []);
 
   const loadPreview = async (projectPath: string, shareWith: string | null) => {
     setPreviewBusy(true);
@@ -89,7 +120,7 @@ export function ProjectsView({
     setBanner(null);
     setDialogError(null);
     try {
-      const selected = await invoke<string | null>("pick_project_folder");
+      const selected = await invoke<string | null>("pick_project_folder", { locale });
       if (!selected) return; // Clean cancellation
       await loadPreview(selected, null);
     } catch (err) {
@@ -272,14 +303,14 @@ export function ProjectsView({
                   borderColor: isSelected ? "var(--accent)" : "var(--border)",
                 }}
               >
-                <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <Button
                     onPress={() => onSelectProject(project)}
                     aria-pressed={isSelected}
-                    className="focus-ring flex items-start gap-3 min-w-0 flex-1 text-left cursor-pointer rounded-lg"
+                    className="focus-ring flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer rounded-lg"
                   >
                     <div
-                      className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 mt-0.5"
+                      className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
                       style={{
                         backgroundColor: isSelected ? "var(--accent-soft)" : "var(--surface-subtle)",
                         color: isSelected ? "var(--accent)" : "var(--text-muted)",
@@ -287,39 +318,16 @@ export function ProjectsView({
                     >
                       <FolderGit2 className="w-4 h-4" aria-hidden="true" />
                     </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-[14px] font-semibold tracking-tight">{project.name}</span>
-                        {isSelected && (
-                          <StatusBadge tone="accent">
-                            <Check className="w-3 h-3" aria-hidden="true" />
-                            {t("projects.selected")}
-                          </StatusBadge>
-                        )}
-                        {!project.exists && (
-                          <StatusBadge tone="err">{t("projects.missingDir")}</StatusBadge>
-                        )}
-                      </div>
-                      <p
-                        className="text-xs font-mono break-all leading-snug mt-0.5"
-                        style={{ color: "var(--text-muted)" }}
-                        title={project.primary_path}
-                      >
-                        {project.primary_path}
-                      </p>
-                      {!project.exists && (
-                        <p className="text-[11px] mt-1" style={{ color: "var(--err-fg)" }}>
-                          {t("projects.missingHint")}
-                        </p>
+                    <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                      <span className="text-[14px] font-semibold tracking-tight">{project.name}</span>
+                      {isSelected && (
+                        <StatusBadge tone="accent">
+                          <Check className="w-3 h-3" aria-hidden="true" />
+                          {t("projects.selected")}
+                        </StatusBadge>
                       )}
-                      {project.origin && (
-                        <p
-                          className="text-[11px] flex items-center gap-1 mt-1 truncate max-w-lg"
-                          style={{ color: "var(--text-muted)" }}
-                        >
-                          <GitBranch className="w-3 h-3 shrink-0" aria-hidden="true" />
-                          <span className="truncate">{project.origin}</span>
-                        </p>
+                      {!project.exists && (
+                        <StatusBadge tone="err">{t("projects.missingDir")}</StatusBadge>
                       )}
                     </div>
                   </Button>
@@ -351,6 +359,31 @@ export function ProjectsView({
                   </div>
                 </div>
 
+                <div className="sm:pl-12 space-y-1 min-w-0">
+                  <p
+                    className="text-xs font-mono leading-relaxed break-words select-text"
+                    style={{ color: "var(--text-muted)" }}
+                    title={project.primary_path}
+                  >
+                    {renderPathSegments(project.primary_path)}
+                  </p>
+                  {!project.exists && (
+                    <p className="text-[11px]" style={{ color: "var(--err-fg)" }}>
+                      {t("projects.missingHint")}
+                    </p>
+                  )}
+                  {project.origin && (
+                    <p
+                      className="text-[11px] flex items-center gap-1 truncate"
+                      style={{ color: "var(--text-muted)" }}
+                      title={project.origin}
+                    >
+                      <GitBranch className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{project.origin}</span>
+                    </p>
+                  )}
+                </div>
+
                 <div
                   className="pt-3 border-t flex flex-wrap items-center justify-between gap-3 text-xs"
                   style={{ borderColor: "var(--border)", color: "var(--text-secondary)" }}
@@ -376,21 +409,25 @@ export function ProjectsView({
         </ul>
       )}
 
-      <EnrollmentDialog
-        preview={preview}
-        busy={previewBusy}
-        applying={applying}
-        errorMessage={dialogError}
-        locale={locale}
-        onChangeShareWith={(shareWith) => {
-          if (preview) void loadPreview(preview.project_path, shareWith);
-        }}
-        onRefreshPreview={() => {
-          if (preview) void loadPreview(preview.project_path, preview.share_with);
-        }}
-        onConfirm={() => void handleConfirmEnrollment()}
-        onCancel={handleCancelDialog}
-      />
+      {preview && (
+        <Suspense fallback={null}>
+          <EnrollmentDialog
+            preview={preview}
+            busy={previewBusy}
+            applying={applying}
+            errorMessage={dialogError}
+            locale={locale}
+            onChangeShareWith={(shareWith) => {
+              if (preview) void loadPreview(preview.project_path, shareWith);
+            }}
+            onRefreshPreview={() => {
+              if (preview) void loadPreview(preview.project_path, preview.share_with);
+            }}
+            onConfirm={() => void handleConfirmEnrollment()}
+            onCancel={handleCancelDialog}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

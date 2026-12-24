@@ -1,10 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Bot, CheckCircle2, RefreshCw, RotateCcw, ShieldCheck, Webhook, Wrench } from "lucide-react";
 import { Button } from "react-aria-components";
-import { AgentActionDialog, type AgentDialogRequest } from "../components/AgentActionDialog";
-import { SkillLifecycleDialog, type SkillDialogRequest } from "../components/SkillLifecycleDialog";
+import type { AgentDialogRequest } from "../components/AgentActionDialog";
+import type { SkillDialogRequest } from "../components/SkillLifecycleDialog";
 import { StatusBadge } from "../components/StatusBadge";
+
+const AgentActionDialog = lazy(() =>
+  import("../components/AgentActionDialog").then((m) => ({ default: m.AgentActionDialog }))
+);
+const SkillLifecycleDialog = lazy(() =>
+  import("../components/SkillLifecycleDialog").then((m) => ({ default: m.SkillLifecycleDialog }))
+);
 import { friendlyAgentName, localizeAgentBackendMessage, translate, type TranslationKey } from "../i18n";
 import type {
   AgentHookStatus,
@@ -736,29 +743,37 @@ export function AgentsView({ activeProject, fallbackAgents, locale, onDataChange
         </section>
       )}
 
-      <AgentActionDialog
-        request={dialogRequest}
-        activeProject={activeProject}
-        locale={locale}
-        onClose={() => setDialogRequest(null)}
-        onApplied={async (message) => {
-          setBannerMsg(message);
-          await load();
-          if (onDataChanged) await onDataChanged();
-        }}
-      />
+      {dialogRequest && (
+        <Suspense fallback={null}>
+          <AgentActionDialog
+            request={dialogRequest}
+            activeProject={activeProject}
+            locale={locale}
+            onClose={() => setDialogRequest(null)}
+            onApplied={async (message) => {
+              setBannerMsg(message);
+              await load();
+              if (onDataChanged) await onDataChanged();
+            }}
+          />
+        </Suspense>
+      )}
 
-      <SkillLifecycleDialog
-        request={skillDialogReq}
-        activeProject={activeProject}
-        locale={locale}
-        onClose={() => setSkillDialogReq(null)}
-        onCompleted={async (message) => {
-          setBannerMsg(message);
-          await load();
-          if (onDataChanged) await onDataChanged();
-        }}
-      />
+      {skillDialogReq && (
+        <Suspense fallback={null}>
+          <SkillLifecycleDialog
+            request={skillDialogReq}
+            activeProject={activeProject}
+            locale={locale}
+            onClose={() => setSkillDialogReq(null)}
+            onCompleted={async (message) => {
+              setBannerMsg(message);
+              await load();
+              if (onDataChanged) await onDataChanged();
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

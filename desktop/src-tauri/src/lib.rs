@@ -28,6 +28,28 @@ fn resolve_bundled_runtime(app: &tauri::App) -> Result<RuntimePaths, WorkerError
     RuntimePaths::from_resources_dir(&dev_resources, "staged-dev-resources")
 }
 
+#[cfg(windows)]
+fn apply_windows_webview_memory_level(window: &tauri::WebviewWindow, low_memory: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+
+    let _ = window.with_webview(move |webview| unsafe {
+        if let Ok(core) = webview.controller().CoreWebView2() {
+            if let Ok(wv19) = core.cast::<ICoreWebView2_19>() {
+                let level = if low_memory {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                } else {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                };
+                let _ = wv19.SetMemoryUsageTargetLevel(level);
+            }
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -35,7 +57,28 @@ pub fn run() {
             let runtime = resolve_bundled_runtime(app);
             app.manage(WorkerSupervisor::new(runtime));
             app.manage(ApprovalManager::new());
+
+            // Pre-spawn and handshake the bundled Python worker in parallel with WebView startup.
+            let warmup_handle = app.handle().clone();
+            let _ = std::thread::Builder::new()
+                .name("owlog-worker-warmup".to_string())
+                .spawn(move || {
+                    warmup_handle.state::<WorkerSupervisor>().warm_up();
+                });
+
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            #[cfg(windows)]
+            if window.label() == "main" {
+                if let tauri::WindowEvent::Focused(focused) = event {
+                    if let Some(wv) = window.app_handle().get_webview_window("main") {
+                        apply_windows_webview_memory_level(&wv, !focused);
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            let _ = (window, event);
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_desktop_snapshot,

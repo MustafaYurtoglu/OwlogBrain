@@ -10,6 +10,7 @@ interface SettingsViewProps {
   locale: Locale;
   onChangeLocale: (locale: Locale) => void;
   snapshot: DesktopSnapshot | null;
+  snapshotLoading?: boolean;
   busy: boolean;
   onRestartEngine: () => void;
 }
@@ -20,6 +21,7 @@ export function SettingsView({
   locale,
   onChangeLocale,
   snapshot,
+  snapshotLoading = false,
   busy,
   onRestartEngine,
 }: SettingsViewProps) {
@@ -215,7 +217,7 @@ export function SettingsView({
             </dl>
           ) : (
             <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-              {t("engine.error")}
+              {snapshotLoading ? t("engine.connecting") : t("engine.error")}
             </p>
           )}
 

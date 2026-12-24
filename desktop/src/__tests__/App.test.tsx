@@ -290,8 +290,9 @@ describe("OwlogBrain Phase 11.4 Desktop UI", () => {
   it("renders all 6 views with real backend data and passes axe accessibility checks", async () => {
     const { container } = render(<App />);
 
-    // 1. Projects (default)
+    // 1. Projects (default) — renders promptly from list_projects without blocking on snapshot
     await waitFor(() => expect(screen.getByText("demo-workspace")).toBeInTheDocument());
+    expect(invokeMock).not.toHaveBeenCalledWith("get_desktop_snapshot");
     await assertNoAxeViolations(container);
 
     // 2. Memory (with confirmed & observed provenance separation)
@@ -308,9 +309,9 @@ describe("OwlogBrain Phase 11.4 Desktop UI", () => {
 
     // 4. Agents — verifies installed vs connected separation (Codex & Antigravity connected via AGENTS.md, Claude not connected, Gemini supported/not installed)
     fireEvent.click(screen.getByRole("button", { name: "Agents" }));
-    await waitFor(() => expect(screen.getByText("Codex CLI")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("v1.6.3")).toBeInTheDocument());
+    expect(screen.getByText("Codex CLI")).toBeInTheDocument();
     expect(screen.getByText("Google Antigravity")).toBeInTheDocument();
-    expect(screen.getByText("v1.6.3")).toBeInTheDocument();
     expect(screen.getAllByText("Connected to project").length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText("Not connected").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Automatic handoff available").length).toBeGreaterThan(0);
@@ -326,9 +327,11 @@ describe("OwlogBrain Phase 11.4 Desktop UI", () => {
     await waitFor(() => expect(screen.getByText(/Local plan only/)).toBeInTheDocument());
     await assertNoAxeViolations(container);
 
-    // 6. Settings — switches Light/Dark theme and English/Turkish localization live
+    // 6. Settings — lazily loads diagnostics snapshot and switches Light/Dark theme + English/Turkish live
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     await waitFor(() => expect(screen.getByText("Appearance")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("3.13.18")).toBeInTheDocument());
+    expect(invokeMock).toHaveBeenCalledWith("get_desktop_snapshot");
 
     fireEvent.click(screen.getByRole("radio", { name: "Dark" }));
     expect(document.documentElement.dataset.theme).toBe("dark");
@@ -461,6 +464,7 @@ describe("OwlogBrain Phase 11.4 Desktop UI", () => {
     // Trigger Add Project -> opens preview modal -> cancel invalidates token
     fireEvent.click(screen.getByRole("button", { name: "Add Project" }));
     await waitFor(() => expect(screen.getByText("Review Project Setup")).toBeInTheDocument());
+    expect(invokeMock).toHaveBeenCalledWith("pick_project_folder", { locale: "en" });
     expect(screen.getByText("My Café Project")).toBeInTheDocument();
     await assertNoAxeViolations(container);
 
@@ -1163,6 +1167,46 @@ describe("OwlogBrain Phase 11.4 Desktop UI", () => {
       expect(
         screen.getByText("Assistant ownership detached without removing files used by another assistant.")
       ).toBeInTheDocument()
+    );
+  });
+
+  it("renders long Windows project paths with segment breaks and passes Turkish locale to folder picker", async () => {
+    const longPath =
+      "C:\\Users\\User\\AppData\\Local\\owlog-win-validation-11.6.3\\projects\\atlas-web-git";
+    window.localStorage.setItem("owlogbrain.locale", "tr");
+
+    invokeMock.mockImplementation((cmd: string) => {
+      switch (cmd) {
+        case "get_launch_preview_options":
+          return Promise.resolve({ view: null, theme: null, lang: null });
+        case "list_projects":
+          return Promise.resolve({
+            ...MOCK_PROJECTS,
+            projects: [
+              {
+                ...MOCK_PROJECTS.projects[0],
+                name: "atlas-web-git",
+                primary_path: longPath,
+                paths: [longPath],
+              },
+            ],
+          });
+        case "pick_project_folder":
+          return Promise.resolve(null);
+        default:
+          return Promise.resolve({});
+      }
+    });
+
+    render(<App />);
+    const pathEl = await screen.findByTitle(longPath);
+    expect(pathEl.textContent).toBe(longPath);
+    expect(pathEl.className).not.toContain("break-all");
+    expect(pathEl.querySelectorAll("wbr").length).toBeGreaterThanOrEqual(5);
+
+    fireEvent.click(screen.getByRole("button", { name: "Proje Ekle" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("pick_project_folder", { locale: "tr" })
     );
   });
 });
