@@ -5,7 +5,13 @@ import { Button } from "react-aria-components";
 import { BrandMark } from "../components/BrandMark";
 import { CheckpointDialog } from "../components/CheckpointDialog";
 import { StatusBadge } from "../components/StatusBadge";
-import { friendlyAgentName, translate, type TranslationKey } from "../i18n";
+import {
+  friendlyAgentName,
+  localizeCheckpointReason,
+  localizeGitStatus,
+  translate,
+  type TranslationKey,
+} from "../i18n";
 import type {
   CheckpointDetailResult,
   CheckpointSaveResult,
@@ -252,9 +258,10 @@ export function CheckpointsView({ activeProject, locale, onDataChanged }: Checkp
                 <p className="font-medium">{t("checkpoints.stalenessNote")}</p>
                 <ul className="list-disc pl-4 space-y-0.5">
                   {latest.reasons.map((reason) => (
-                    <li key={reason}>{reason}</li>
+                    <li key={reason}>{localizeCheckpointReason(locale, reason)}</li>
                   ))}
                 </ul>
+                <p className="text-[11px] pt-1 opacity-90">{t("checkpoints.readinessHint")}</p>
               </div>
             )}
 
@@ -269,7 +276,7 @@ export function CheckpointsView({ activeProject, locale, onDataChanged }: Checkp
                   <GitBranch className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>
                     {latest?.git?.branch ?? "—"} · {latest?.git?.commit ? latest.git.commit.slice(0, 7) : "—"} (
-                    {latest?.git?.status ?? "unknown"})
+                    {localizeGitStatus(locale, latest?.git?.status)})
                   </span>
                 </dd>
               </div>
@@ -349,9 +356,15 @@ export function CheckpointsView({ activeProject, locale, onDataChanged }: Checkp
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
                             <span className="font-medium">
-                              {row.phase ? `Phase ${row.phase}` : row.checkpoint_id}
+                              {row.phase
+                                ? /^(phase|faz)\b/i.test(row.phase.trim())
+                                  ? row.phase
+                                  : `${t("checkpoints.phase")} ${row.phase}`
+                                : row.checkpoint_id}
                             </span>
-                            {row.current && <StatusBadge tone="accent">{t("checkpoints.current")}</StatusBadge>}
+                            {row.current && (
+                              <StatusBadge tone="accent">{t("checkpoints.latestSavedBadge")}</StatusBadge>
+                            )}
                           </div>
                           {row.current_task && (
                             <p className="truncate max-w-xl mt-0.5" style={{ color: "var(--text-muted)" }}>

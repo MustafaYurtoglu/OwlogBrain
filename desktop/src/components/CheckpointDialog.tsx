@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, GitBranch, ShieldCheck, X } from "lucide-react";
 import { Button, Dialog, Heading, Modal, ModalOverlay } from "react-aria-components";
-import { translate, type TranslationKey } from "../i18n";
+import { localizeGitStatus, translate, type TranslationKey } from "../i18n";
 import type {
   CheckpointSaveInput,
   CheckpointSavePreview,
@@ -472,7 +472,7 @@ export function CheckpointDialog({
                     <GitBranch className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>
                       {preview.git?.branch ?? "—"} · {preview.git?.commit ? preview.git.commit.slice(0, 7) : "—"} (
-                      {preview.git?.status ?? "unknown"})
+                      {localizeGitStatus(locale, preview.git?.status)})
                     </span>
                   </div>
                 </div>

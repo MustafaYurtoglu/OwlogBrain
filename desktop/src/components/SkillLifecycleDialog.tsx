@@ -329,9 +329,12 @@ export function SkillLifecycleDialog({
       className="fixed inset-0 z-50 flex items-center justify-center p-4"
       style={{ backgroundColor: "rgba(15, 23, 42, 0.55)" }}
     >
-      <Modal className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-2xl border shadow-xl card">
-        <Dialog className="outline-none p-6 space-y-4">
-          <div className="flex items-start justify-between gap-3">
+      <Modal className="w-full max-w-2xl rounded-2xl border shadow-xl card overflow-hidden">
+        <Dialog className="outline-none flex flex-col max-h-[88vh]">
+          <div
+            className="px-6 py-4 border-b flex items-start justify-between gap-3 shrink-0"
+            style={{ borderColor: "var(--border)" }}
+          >
             <div className="flex items-center gap-2.5">
               <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: "var(--accent)" }} aria-hidden="true" />
               <div>
@@ -352,6 +355,8 @@ export function SkillLifecycleDialog({
               <X className="w-4 h-4" aria-hidden="true" />
             </Button>
           </div>
+
+          <div className="px-6 py-4 overflow-y-auto flex-1 min-h-0 space-y-4">
 
           {errorMsg && (
             <div
@@ -756,6 +761,7 @@ export function SkillLifecycleDialog({
               </div>
             </div>
           )}
+          </div>
         </Dialog>
       </Modal>
     </ModalOverlay>

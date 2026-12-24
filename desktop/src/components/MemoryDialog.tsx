@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, ShieldCheck, X } from "lucide-react";
 import { Button, Dialog, Heading, Modal, ModalOverlay } from "react-aria-components";
 import { StatusBadge } from "./StatusBadge";
-import { translate, type TranslationKey } from "../i18n";
+import { localizeMemoryType, localizePlannedMemoryChange, translate, type TranslationKey } from "../i18n";
 import type {
   Locale,
   MemoryNoteType,
@@ -257,7 +257,7 @@ export function MemoryDialog({
                     id="mem-type"
                     value={noteType}
                     onChange={(e) => setNoteType(e.target.value as MemoryNoteType)}
-                    className="focus-ring w-full rounded-lg border px-3 py-2 text-xs"
+                    className="focus-ring w-full h-9 rounded-lg border px-3 text-xs"
                     style={{
                       backgroundColor: "var(--surface)",
                       borderColor: "var(--border)",
@@ -285,7 +285,7 @@ export function MemoryDialog({
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
                     placeholder={t("memory.titlePlaceholder")}
-                    className="focus-ring w-full rounded-lg border px-3 py-2 text-xs"
+                    className="focus-ring w-full h-9 rounded-lg border px-3 text-xs"
                     style={{
                       backgroundColor: "var(--surface)",
                       borderColor: "var(--border)",
@@ -419,7 +419,7 @@ export function MemoryDialog({
                   <StatusBadge tone="neutral">
                     {preview.scope === "global" ? t("memory.scopeGlobal") : t("memory.scopeProject")}
                   </StatusBadge>
-                  <StatusBadge tone="neutral">{preview.type}</StatusBadge>
+                  <StatusBadge tone="neutral">{localizeMemoryType(locale, preview.type)}</StatusBadge>
                 </div>
 
                 {preview.trust_transition === "explicit_user_confirmation" && (
@@ -484,7 +484,7 @@ export function MemoryDialog({
 
                 <ul className="list-disc pl-4 space-y-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
                   {preview.planned_changes.map((line) => (
-                    <li key={line}>{line}</li>
+                    <li key={line}>{localizePlannedMemoryChange(locale, line)}</li>
                   ))}
                 </ul>
 

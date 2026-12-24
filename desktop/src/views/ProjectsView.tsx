@@ -250,15 +250,19 @@ export function ProjectsView({
             const integrationTone =
               project.integration === "applied"
                 ? "ok"
-                : project.integration === "attention"
-                  ? "warn"
-                  : "neutral";
+                : project.integration === "partial"
+                  ? "accent"
+                  : project.integration === "attention" || project.integration === "blocked" || project.integration === "unmanaged"
+                    ? "warn"
+                    : "neutral";
             const integrationLabel =
               project.integration === "applied"
-                ? t("projects.enrolled")
-                : project.integration === "attention"
-                  ? t("projects.attention")
-                  : t("projects.notEnrolled");
+                ? t("projects.assistantsConnected")
+                : project.integration === "partial"
+                  ? t("projects.assistantsPartial")
+                  : project.integration === "attention" || project.integration === "blocked" || project.integration === "unmanaged"
+                    ? t("projects.attention")
+                    : t("projects.assistantsNotConnected");
 
             return (
               <li
@@ -297,7 +301,7 @@ export function ProjectsView({
                         )}
                       </div>
                       <p
-                        className="text-xs font-mono truncate mt-0.5 max-w-xl"
+                        className="text-xs font-mono break-all leading-snug mt-0.5"
                         style={{ color: "var(--text-muted)" }}
                         title={project.primary_path}
                       >

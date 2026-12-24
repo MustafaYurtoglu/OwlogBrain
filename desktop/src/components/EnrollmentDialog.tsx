@@ -1,7 +1,7 @@
 import { AlertTriangle, CheckCircle2, FolderGit2, Folder, GitBranch, ShieldCheck, X } from "lucide-react";
 import { Button, Dialog, Heading, Modal, ModalOverlay } from "react-aria-components";
 import { StatusBadge } from "./StatusBadge";
-import { translate, type TranslationKey } from "../i18n";
+import { localizePlannedCreate, translate, type TranslationKey } from "../i18n";
 import type { Locale, ProjectEnrollmentPreview } from "../types";
 
 interface EnrollmentDialogProps {
@@ -236,7 +236,7 @@ export function EnrollmentDialog({
                 <ul className="space-y-1 pl-4 list-disc" style={{ color: "var(--text-secondary)" }}>
                   {preview.planned_creates.map((item) => (
                     <li key={item} className="font-mono text-[11px] break-all">
-                      {item}
+                      {localizePlannedCreate(locale, item)}
                     </li>
                   ))}
                 </ul>

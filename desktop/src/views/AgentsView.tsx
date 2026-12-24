@@ -5,7 +5,7 @@ import { Button } from "react-aria-components";
 import { AgentActionDialog, type AgentDialogRequest } from "../components/AgentActionDialog";
 import { SkillLifecycleDialog, type SkillDialogRequest } from "../components/SkillLifecycleDialog";
 import { StatusBadge } from "../components/StatusBadge";
-import { friendlyAgentName, translate, type TranslationKey } from "../i18n";
+import { friendlyAgentName, localizeAgentBackendMessage, translate, type TranslationKey } from "../i18n";
 import type {
   AgentHookStatus,
   DetectedAgent,
@@ -34,10 +34,14 @@ function isStubEnrolled(state: string): boolean {
 function formatStubLabel(state: string, t: (k: TranslationKey) => string): string {
   if (/^\d+$/.test(state)) {
     const chars = Number(state);
-    return chars <= 1600 ? `${t("projects.enrolled")} (${chars} chars)` : `${t("projects.attention")} (${chars} chars)`;
+    const unit = t("agents.charsUnit");
+    return chars <= 1600
+      ? `${t("projects.enrolled")} (${chars} ${unit})`
+      : `${t("projects.attention")} (${chars} ${unit})`;
   }
   if (state === "ok") return t("projects.enrolled");
   if (state === "not rendered") return t("projects.notEnrolled");
+  if (state === "missing markers") return t("agents.missingMarkers");
   return state;
 }
 
@@ -202,7 +206,11 @@ export function AgentsView({ activeProject, fallbackAgents, locale, onDataChange
                   </StatusBadge>
                 )}
                 {agent.id === "antigravity" && (
-                  <StatusBadge tone="ok">{t("agents.stateLiveVerifiedMac")}</StatusBadge>
+                  <StatusBadge tone={agent.version === "1.6.3" ? "ok" : "neutral"}>
+                    {agent.version === "1.6.3"
+                      ? t("agents.stateLiveVerifiedMac")
+                      : t("agents.stateLiveVerifiedOlderMac")}
+                  </StatusBadge>
                 )}
                 {managedInstructionSupported && (
                   <StatusBadge
@@ -326,7 +334,9 @@ export function AgentsView({ activeProject, fallbackAgents, locale, onDataChange
                 {hookInfo.events.length > 0 ? ` (${hookInfo.events.join(", ")})` : ""}
               </div>
             )}
-            {hookInfo?.live_verified_note && <div>{hookInfo.live_verified_note}</div>}
+            {hookInfo?.live_verified_note && (
+              <div>{localizeAgentBackendMessage(locale, hookInfo.live_verified_note)}</div>
+            )}
             {canManageProject && managedInstructionSupported && hasBackup && (
               <div className="pt-1">
                 <Button
@@ -427,18 +437,22 @@ export function AgentsView({ activeProject, fallbackAgents, locale, onDataChange
             </h2>
             <StatusBadge
               tone={
-                projectStatus.integration === "applied" || projectStatus.integration === "partial"
+                projectStatus.integration === "applied"
                   ? "ok"
-                  : projectStatus.integration === "blocked" || projectStatus.integration === "unmanaged"
-                    ? "warn"
-                    : "neutral"
+                  : projectStatus.integration === "partial"
+                    ? "accent"
+                    : projectStatus.integration === "blocked" || projectStatus.integration === "unmanaged"
+                      ? "warn"
+                      : "neutral"
               }
             >
-              {projectStatus.integration === "applied" || projectStatus.integration === "partial"
-                ? t("projects.enrolled")
-                : projectStatus.integration === "blocked" || projectStatus.integration === "unmanaged"
-                  ? t("projects.attention")
-                  : t("projects.notEnrolled")}
+              {projectStatus.integration === "applied"
+                ? t("projects.assistantsConnected")
+                : projectStatus.integration === "partial"
+                  ? t("agents.statePartiallyConnected")
+                  : projectStatus.integration === "blocked" || projectStatus.integration === "unmanaged"
+                    ? t("projects.attention")
+                    : t("projects.assistantsNotConnected")}
             </StatusBadge>
           </div>
           <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">

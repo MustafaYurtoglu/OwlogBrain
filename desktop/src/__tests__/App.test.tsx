@@ -313,7 +313,7 @@ describe("OwlogBrain Phase 11.4 Desktop UI", () => {
     expect(screen.getByText("v1.6.3")).toBeInTheDocument();
     expect(screen.getAllByText("Connected to project").length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText("Not connected").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Hooks available").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Automatic handoff available").length).toBeGreaterThan(0);
     expect(screen.getByText("Gemini CLI")).toBeInTheDocument();
     expect(screen.getAllByText("Manual handoff").length).toBeGreaterThan(0);
     await assertNoAxeViolations(container);
@@ -776,7 +776,7 @@ describe("OwlogBrain Phase 11.4 Desktop UI", () => {
     await waitFor(() => expect(screen.getByText("demo-workspace")).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("button", { name: "Agents" }));
-    await waitFor(() => expect(screen.getByText("CLI live-verified (macOS)")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("CLI live-verified v1.6.3 (macOS)")).toBeInTheDocument());
 
     // 1. Shared AGENTS.md disconnect blocks Confirm until shared-impact checkbox is ticked
     fireEvent.click(screen.getAllByRole("button", { name: "Disconnect" })[0]);

@@ -77,6 +77,9 @@ const EN = {
   "projects.agentsLabel": "Agent files",
   "projects.enrolled": "Enrolled",
   "projects.notEnrolled": "Not connected",
+  "projects.assistantsConnected": "Assistants connected",
+  "projects.assistantsPartial": "Partially connected",
+  "projects.assistantsNotConnected": "No assistant connected",
   "projects.attention": "Needs review",
   "projects.missingDir": "Directory missing",
   "projects.selected": "Selected",
@@ -104,6 +107,10 @@ const EN = {
     "No Markdown records match the current filter in this project. Save notes from the CLI or switch filters.",
   "memory.selectDetail": "Select a note to inspect its full content, provenance, and file pointers.",
   "memory.recallHeading": "Bounded Recall Results",
+  "memory.verifyFirst": "Verify first",
+  "memory.scopeTagProject": "project",
+  "memory.scopeTagGlobal": "global",
+  "memory.scopeTagBoth": "project + global",
   "memory.filesHeading": "Referenced files",
   "memory.tagsHeading": "Tags",
   "memory.updateNote": "Update Note",
@@ -151,8 +158,14 @@ const EN = {
   "checkpoints.copied": "Copied",
   "checkpoints.current": "Current",
   "checkpoints.stale": "Stale",
+  "checkpoints.latestSavedBadge": "Latest saved",
+  "checkpoints.freshnessLabel": "Repository freshness",
+  "checkpoints.readinessHint": "Freshness reflects whether Git files still match this checkpoint; it is separate from environment readiness.",
   "checkpoints.absent": "No checkpoint",
   "checkpoints.unknown": "Unknown",
+  "checkpoints.gitClean": "clean",
+  "checkpoints.gitDirty": "dirty",
+  "checkpoints.gitUnknown": "unknown",
   "checkpoints.latestHeading": "Latest State",
   "checkpoints.historyHeading": "Checkpoint History",
   "checkpoints.handoffHeading": "Resume & Handoff Context",
@@ -209,12 +222,16 @@ const EN = {
   "agents.stateSupported": "Supported",
   "agents.stateManual": "Manual handoff",
   "agents.stateEnrolled": "Connected to project",
+  "agents.statePartiallyConnected": "Partially connected",
   "agents.stateNeedsRepair": "Needs repair",
   "agents.stateNotConnected": "Not connected",
-  "agents.stateLiveVerifiedMac": "CLI live-verified (macOS)",
-  "agents.hooksSupported": "Hooks available",
+  "agents.stateLiveVerifiedMac": "CLI live-verified v1.6.3 (macOS)",
+  "agents.stateLiveVerifiedOlderMac": "CLI verified on v1.6.3 (macOS)",
+  "agents.charsUnit": "chars",
+  "agents.missingMarkers": "Missing markers",
+  "agents.hooksSupported": "Automatic handoff available",
   "agents.hooksActive": "Automatic handoff on",
-  "agents.hooksConflict": "Hook conflict",
+  "agents.hooksConflict": "Handoff config conflict",
   "agents.hooksManual": "Manual handoff",
   "agents.skillsLabel": "Skills",
   "agents.skillsShared": "shared",
@@ -430,7 +447,7 @@ const TR: Record<TranslationKey, string> = {
   "projects.enrollConfirmAlias": "Bu klasör kopyasını mevcut projeye bağlamayı onayla",
   "projects.enrollWhatChanges": "Oluşturulacak dosyalar",
   "projects.enrollNoChanges": "Hiçbir dosya veya klasör oluşturulmayacak veya değiştirilmeyecek.",
-  "projects.enrollSafetyNote": "OwlogBrain yapay zeka ajanlarınızı değiştirmez, beceri kurmaz, MCP eklemez veya kanca açmaz.",
+  "projects.enrollSafetyNote": "OwlogBrain yapay zeka asistanlarınızı değiştirmez, beceri kurmaz, MCP eklemez veya otomatik devri açmaz.",
   "projects.enrollCancel": "İptal",
   "projects.enrollClose": "Pencereyi kapat",
   "projects.enrollConfirmAdd": "Onayla ve Projeyi Ekle",
@@ -446,6 +463,9 @@ const TR: Record<TranslationKey, string> = {
   "projects.agentsLabel": "Ajan dosyaları",
   "projects.enrolled": "Bağlı",
   "projects.notEnrolled": "Bağlı değil",
+  "projects.assistantsConnected": "Asistan bağlı",
+  "projects.assistantsPartial": "Kısmi bağlı",
+  "projects.assistantsNotConnected": "Asistan bağlı değil",
   "projects.attention": "İnceleme gerekli",
   "projects.missingDir": "Klasör bulunamadı",
   "projects.selected": "Seçili",
@@ -472,6 +492,10 @@ const TR: Record<TranslationKey, string> = {
     "Bu projede seçili filtreyle eşleşen Markdown kaydı bulunamadı. CLI üzerinden not ekleyin veya filtreleri değiştirin.",
   "memory.selectDetail": "Tam içeriği, kaynağı ve dosya referanslarını görmek için bir not seçin.",
   "memory.recallHeading": "Sınırlı Arama Sonuçları",
+  "memory.verifyFirst": "Önce doğrula",
+  "memory.scopeTagProject": "proje",
+  "memory.scopeTagGlobal": "genel",
+  "memory.scopeTagBoth": "proje + genel",
   "memory.filesHeading": "İlgili dosyalar",
   "memory.tagsHeading": "Etiketler",
   "memory.updateNote": "Notu Güncelle",
@@ -518,8 +542,14 @@ const TR: Record<TranslationKey, string> = {
   "checkpoints.copied": "Kopyalandı",
   "checkpoints.current": "Güncel",
   "checkpoints.stale": "Eski",
+  "checkpoints.latestSavedBadge": "Son kayıt",
+  "checkpoints.freshnessLabel": "Depo tazeliği",
+  "checkpoints.readinessHint": "Tazelik, depo dosyalarının bu kontrol noktasıyla hâlâ eşleşip eşleşmediğini gösterir; ortam hazırlığından ayrıdır.",
   "checkpoints.absent": "Kayıt yok",
   "checkpoints.unknown": "Bilinmiyor",
+  "checkpoints.gitClean": "temiz",
+  "checkpoints.gitDirty": "değişiklik var",
+  "checkpoints.gitUnknown": "bilinmiyor",
   "checkpoints.latestHeading": "Son Durum",
   "checkpoints.historyHeading": "Kontrol Noktası Geçmişi",
   "checkpoints.handoffHeading": "Devam ve Devir Özeti",
@@ -564,9 +594,9 @@ const TR: Record<TranslationKey, string> = {
   "checkpoints.stalenessNote": "Neden güncel değil",
 
   "agents.title": "Ajanlar",
-  "agents.subtitle": "Genel ayarlara dokunmadan proje içi talimatları ve otomatik devir kancalarını yönetin.",
+  "agents.subtitle": "Genel ayarlara dokunmadan proje içi talimatları ve otomatik devir ayarlarını yönetin.",
   "agents.connectDeferred":
-    "Yönetilen AGENTS.md / CLAUDE.md / GEMINI.md bölgelerini ve kancaları yazmak Faz 11.5'te iki aşamalı açık onay gerektirir.",
+    "Yönetilen AGENTS.md / CLAUDE.md / GEMINI.md bölgelerini ve otomatik devir ayarlarını yazmak Faz 11.5'te iki aşamalı açık onay gerektirir.",
   "agents.projectIntegration": "Aktif proje entegrasyonu",
   "agents.detectedGroup": "Bu bilgisayarda algılananlar",
   "agents.notDetectedGroup": "Bu bilgisayarda kurulu değil",
@@ -575,18 +605,22 @@ const TR: Record<TranslationKey, string> = {
   "agents.stateSupported": "Destekleniyor",
   "agents.stateManual": "Manuel devir",
   "agents.stateEnrolled": "Projeye bağlı",
+  "agents.statePartiallyConnected": "Kısmi bağlı",
   "agents.stateNeedsRepair": "Onarım gerekli",
   "agents.stateNotConnected": "Bağlı değil",
-  "agents.stateLiveVerifiedMac": "CLI canlı doğrulandı (macOS)",
-  "agents.hooksSupported": "Kanca destekli",
+  "agents.stateLiveVerifiedMac": "CLI canlı doğrulandı v1.6.3 (macOS)",
+  "agents.stateLiveVerifiedOlderMac": "CLI v1.6.3 üzerinde doğrulandı (macOS)",
+  "agents.charsUnit": "karakter",
+  "agents.missingMarkers": "İşaretçi eksik",
+  "agents.hooksSupported": "Otomatik devir destekli",
   "agents.hooksActive": "Otomatik devir açık",
-  "agents.hooksConflict": "Kanca çakışması",
+  "agents.hooksConflict": "Otomatik devir çakışması",
   "agents.hooksManual": "Manuel devir",
   "agents.skillsLabel": "Beceriler",
   "agents.skillsShared": "ortak",
-  "agents.neverExecuted": "Salt okunur varlık kontrolü · Hiçbir ikili çalıştırılmadı · Genel ayarlar değiştirilmedi",
+  "agents.neverExecuted": "Salt okunur kontrol · Hiçbir asistan çalıştırılmadı · Genel ayarlara dokunulmadı",
   "agents.refreshDetection": "Algılamayı yenile",
-  "agents.selectProjectPrompt": "Asistan bağlamak veya otomatik devir kancalarını yönetmek için Projeler ekranından kayıtlı bir proje seçin.",
+  "agents.selectProjectPrompt": "Asistan bağlamak veya otomatik devri yönetmek için Projeler ekranından kayıtlı bir proje seçin.",
   "agents.connectAction": "Bağla",
   "agents.reviewChanges": "Değişiklikleri incele",
   "agents.repairAction": "Onar",
@@ -595,14 +629,14 @@ const TR: Record<TranslationKey, string> = {
   "agents.enableHooksAction": "Otomatik devri aç",
   "agents.disableHooksAction": "Otomatik devri kapat",
   "agents.advancedDetails": "Gelişmiş ayrıntılar",
-  "agents.hooksLabel": "Otomatik devir kancaları",
+  "agents.hooksLabel": "Otomatik devir",
   "agents.sharedFileTag": "Ortak dosya",
   "agents.userContentPreserved": "Mevcut kullanıcı talimatları algılandı — Owlog işaretçileri dışında korunur",
   "agents.sharedImpactTitle": "Ortak talimat dosyası etkisi",
   "agents.sharedImpactConfirmLabel": "Bu değişikliğin bu dosyayı paylaşan diğer listelenen asistanları da etkileyeceğini anlıyorum.",
   "agents.mergeOptInLabel": "Owlog'un kısa bloğunu bu mevcut dosyanın sonuna ekle (mevcut metniniz korunur)",
   "agents.viewManagedRegion": "Yönetilen talimat bloğunu incele",
-  "agents.viewHookConfig": "Önerilen kanca yapılandırmasını incele",
+  "agents.viewHookConfig": "Önerilen otomatik devir yapılandırmasını incele",
   "agents.affectedFiles": "Etkilenen proje dosyaları",
   "agents.dialogClose": "Pencereyi kapat",
   "agents.working": "İşleniyor…",
@@ -614,8 +648,8 @@ const TR: Record<TranslationKey, string> = {
   "agents.successConnected": "Bu proje için asistan talimatları güncellendi.",
   "agents.successDisconnected": "Kendi metniniz korunarak Owlog yönetilen talimatları kaldırıldı.",
   "agents.successRolledBack": "Talimat dosyası önceki yedekten geri yüklendi.",
-  "agents.successHookEnabled": "Proje içi otomatik devir kancaları etkinleştirildi.",
-  "agents.successHookDisabled": "Proje içi otomatik devir kancaları devre dışı bırakıldı.",
+  "agents.successHookEnabled": "Proje içi otomatik devir etkinleştirildi.",
+  "agents.successHookDisabled": "Proje içi otomatik devir devre dışı bırakıldı.",
   "agents.alreadyUpToDate": "Zaten güncel — dosya değişikliği gerekmiyor.",
   "agents.enrollmentDisclaimer":
     "Bağlamak yalnızca proje içi talimat yazar; asistanları otomatik başlatmaz veya dosyanın yüklendiğini kanıtlamaz.",
@@ -759,4 +793,132 @@ export const AGENT_DISPLAY_NAMES: Record<string, string> = {
 
 export function friendlyAgentName(id: string): string {
   return AGENT_DISPLAY_NAMES[id] ?? id;
+}
+
+export function localizeMemoryType(locale: Locale, rawType: string): string {
+  switch (rawType.toLowerCase()) {
+    case "decision":
+      return translate(locale, "memory.typeDecision");
+    case "fact":
+      return translate(locale, "memory.typeFact");
+    case "preference":
+      return translate(locale, "memory.typePreference");
+    case "question":
+      return translate(locale, "memory.typeQuestion");
+    case "checkpoint":
+      return translate(locale, "memory.typeCheckpoint");
+    default:
+      return rawType;
+  }
+}
+
+export function localizeMemoryScope(locale: Locale, rawScope: string): string {
+  switch (rawScope.toLowerCase()) {
+    case "project":
+      return translate(locale, "memory.scopeTagProject");
+    case "global":
+      return translate(locale, "memory.scopeTagGlobal");
+    case "project+global":
+    case "both":
+      return translate(locale, "memory.scopeTagBoth");
+    default:
+      return rawScope;
+  }
+}
+
+export function localizeGitStatus(locale: Locale, rawStatus: string | undefined): string {
+  switch ((rawStatus ?? "unknown").toLowerCase()) {
+    case "clean":
+      return translate(locale, "checkpoints.gitClean");
+    case "dirty":
+      return translate(locale, "checkpoints.gitDirty");
+    default:
+      return translate(locale, "checkpoints.gitUnknown");
+  }
+}
+
+export function localizePlannedCreate(locale: Locale, raw: string): string {
+  if (locale !== "tr") return raw;
+  return raw
+    .replace(/^Project metadata\b/, "Proje üst verisi")
+    .replace(/^Search index cache\b/, "Arama dizini önbelleği")
+    .replace(/^Project pointer\b/, "Proje işaretçisi")
+    .replace(/^Global memory home\b/, "Genel bellek dizini")
+    .replace(/^Global search index cache\b/, "Genel arama dizini önbelleği");
+}
+
+export function localizePlannedMemoryChange(locale: Locale, raw: string): string {
+  if (locale !== "tr") return raw;
+  return raw
+    .replace(/^Write confirmed project Markdown note under\b/, "Onaylı proje Markdown notu yazılacak:")
+    .replace(/^Write confirmed global Markdown note under\b/, "Onaylı genel Markdown notu yazılacak:")
+    .replace(/^Create new confirmed project note\b/, "Yeni onaylı proje notu oluşturulacak")
+    .replace(/^Create new confirmed global note\b/, "Yeni onaylı genel not oluşturulacak")
+    .replace(/^Supersede previous record\b/, "Önceki kayıt yeni sürümle güncellenecek (geçmiş korunur):")
+    .replace(/^Supersede observed record\b/, "Ajan gözlemi onaylı notla güncellenecek (özgün gözlem korunur):")
+    .replace(/^Update rebuildable local SQLite FTS5 search index\b/, "Yerel yeniden oluşturulabilir SQLite FTS5 arama dizini güncellenecek")
+    .replace(/^Update local SQLite FTS5 search index\b/, "Yerel SQLite FTS5 arama dizini güncellenecek")
+    .replace(/^Reuse identical confirmed note without creating a duplicate\b/, "Aynı içerikteki onaylı not kopya oluşturulmadan yeniden kullanılacak")
+    .replace(/^Preserve previous version in Markdown history\b/, "Önceki sürüm Markdown geçmişinde korunacak");
+}
+
+export function localizeCheckpointReason(locale: Locale, reason: string): string {
+  if (locale !== "tr") return reason;
+  const map: Record<string, string> = {
+    "dirty working tree fingerprint is unknown":
+      "Değişiklik içeren çalışma ağacının parmak izi doğrulanamadı (ör. .gitignore dışında kalan .owlog veya yedek dosyaları).",
+    "a partial fingerprint does not show that the working tree is unchanged":
+      "Kısmi parmak izi, çalışma ağacının değişmediğini kanıtlamak için yeterli değildir.",
+    "HEAD commit changed": "Git HEAD commit değeri değişti.",
+    "branch changed": "Git dalı (branch) değişti.",
+    "working tree changed": "Çalışma ağacındaki dosyalar değişti.",
+    "working tree status changed": "Çalışma ağacı durumu değişti.",
+    "staged files changed": "Hazırlanmış (staged) dosyalar değişti.",
+    "unstaged files changed": "Hazırlanmamış (unstaged) dosyalar değişti.",
+    "untracked files changed": "İzlenmeyen (untracked) dosyalar değişti.",
+    "deleted files changed": "Silinen dosyalar değişti.",
+    "no current checkpoint": "Kayıtlı kontrol noktası yok.",
+  };
+  return map[reason] ?? reason;
+}
+
+export function localizeAgentBackendMessage(locale: Locale, text: string): string {
+  if (locale !== "tr" || !text) return text;
+  if (text.startsWith("AGENTS.md is shared with ")) {
+    const rest = text.slice("AGENTS.md is shared with ".length);
+    const dotIdx = rest.indexOf(".");
+    const hosts = dotIdx >= 0 ? rest.slice(0, dotIdx) : rest;
+    if (text.includes("Removing Owlog's managed block")) {
+      return `AGENTS.md dosyası şu asistanlarla ortaktır: ${hosts}. Owlog bloğunu kaldırmak bu asistanların da proje bağlantısını keser; kendi metniniz korunur.`;
+    }
+    if (text.includes("Updating") || text.includes("Writing") || text.includes("Connecting") || text.includes("Applying")) {
+      return `AGENTS.md dosyası şu asistanlarla ortaktır: ${hosts}. Owlog bloğunu güncellemek bu asistanların tamamı için geçerli olur; kendi metniniz korunur.`;
+    }
+    return `AGENTS.md dosyası şu asistanlarla ortaktır: ${hosts}.`;
+  }
+  if (text.startsWith("CLAUDE.md is shared with ")) {
+    const rest = text.slice("CLAUDE.md is shared with ".length);
+    const dotIdx = rest.indexOf(".");
+    const hosts = dotIdx >= 0 ? rest.slice(0, dotIdx) : rest;
+    if (text.includes("Removing Owlog's managed block")) {
+      return `CLAUDE.md dosyası şu asistanlarla ortaktır: ${hosts}. Owlog bloğunu kaldırmak bu asistanların da proje bağlantısını keser; kendi metniniz korunur.`;
+    }
+    return `CLAUDE.md dosyası şu asistanlarla ortaktır: ${hosts}.`;
+  }
+  if (text.includes("never modifies global") || text.includes("Global assistant settings")) {
+    return "OwlogBrain yalnızca proje içi yapılandırma dosyalarını düzenler; global asistan ayarlarına asla dokunmaz.";
+  }
+  if (text.includes("live-verified on macOS") && text.includes("1.6.3")) {
+    return "Google Antigravity CLI (v1.6.3) macOS üzerinde canlı doğrulandı. Daha yeni sürümler, IDE eklentileri ve Windows için canlı doğrulama henüz yapılmadı.";
+  }
+  if (text.includes("Connecting writes project-local instructions only")) {
+    return translate(locale, "agents.enrollmentDisclaimer");
+  }
+  if (text.includes("already exists without Owlog markers")) {
+    return "Bu dosya zaten mevcut ancak Owlog işaretçileri içermiyor. Kendi metninizi koruyarak bloğu sona eklemek için aşağıdaki onay kutusunu işaretleyin.";
+  }
+  if (text.includes("Already up to date")) {
+    return translate(locale, "agents.alreadyUpToDate");
+  }
+  return text;
 }

@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, CheckCircle2, FileText, ShieldCheck, Webhook, X } from "lucide-react";
 import { Button, Dialog, Heading, Modal, ModalOverlay } from "react-aria-components";
 import { StatusBadge } from "./StatusBadge";
-import { friendlyAgentName, translate, type TranslationKey } from "../i18n";
+import { friendlyAgentName, localizeAgentBackendMessage, translate, type TranslationKey } from "../i18n";
 import type {
   AgentIntegrationOperation,
   AgentIntegrationPreview,
@@ -44,42 +44,43 @@ function extractMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
-function actionLabel(action: string): string {
+function actionLabel(locale: Locale, action: string): string {
+  const tr = locale === "tr";
   switch (action) {
     case "create":
-      return "Create file";
+      return tr ? "Dosya oluştur" : "Create file";
     case "append":
-      return "Append managed block";
+      return tr ? "Yönetilen bloğu sona ekle" : "Append managed block";
     case "replace":
-      return "Update managed block";
+      return tr ? "Yönetilen bloğu güncelle" : "Update managed block";
     case "unchanged":
-      return "Already up to date";
+      return tr ? "Zaten güncel" : "Already up to date";
     case "remove_region":
-      return "Remove managed block (keep your text)";
+      return tr ? "Yönetilen bloğu kaldır (metniniz korunur)" : "Remove managed block (keep your text)";
     case "delete_file":
-      return "Delete Owlog-only file";
+      return tr ? "Yalnızca Owlog dosyasını sil" : "Delete Owlog-only file";
     case "restore_backup":
-      return "Restore previous backup";
+      return tr ? "Önceki yedeği geri yükle" : "Restore previous backup";
     case "absent":
-      return "File not present";
+      return tr ? "Dosya mevcut değil" : "File not present";
     case "no_backup":
-      return "No backup available";
+      return tr ? "Yedek bulunamadı" : "No backup available";
     case "kept":
-      return "Preserved (edited after apply)";
+      return tr ? "Korundu (uygulama sonrası düzenlenmiş)" : "Preserved (edited after apply)";
     case "refuse-unmarked":
-      return "Existing custom file (opt-in required)";
+      return tr ? "Mevcut özel dosya (ekleme onayı gerekli)" : "Existing custom file (opt-in required)";
     case "refuse-broken":
-      return "Broken markers (blocked)";
+      return tr ? "Bozuk işaretçiler (engellendi)" : "Broken markers (blocked)";
     case "refuse-symlink":
-      return "Symlink refused";
+      return tr ? "Sembolik bağlantı reddedildi" : "Symlink refused";
     case "create_hook_file":
-      return "Create project-local hook file";
+      return tr ? "Proje içi otomatik devir dosyası oluştur" : "Create project-local handoff config";
     case "merge_existing":
-      return "Merge into existing project file";
+      return tr ? "Mevcut proje dosyasıyla birleştir" : "Merge into existing project file";
     case "restore_previous_config":
-      return "Restore previous project config";
+      return tr ? "Önceki proje yapılandırmasını geri yükle" : "Restore previous project config";
     case "delete_hook_file":
-      return "Remove Owlog hook file";
+      return tr ? "Owlog otomatik devir dosyasını kaldır" : "Remove Owlog handoff config";
     default:
       return action;
   }
@@ -278,9 +279,12 @@ export function AgentActionDialog({
       className="fixed inset-0 z-50 flex items-center justify-center p-4"
       style={{ backgroundColor: "rgba(15, 23, 42, 0.55)" }}
     >
-      <Modal className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-2xl border shadow-xl card">
-        <Dialog className="outline-none p-6 space-y-4">
-          <div className="flex items-start justify-between gap-3">
+      <Modal className="w-full max-w-2xl rounded-2xl border shadow-xl card overflow-hidden">
+        <Dialog className="outline-none flex flex-col max-h-[88vh]">
+          <div
+            className="px-6 py-4 border-b flex items-start justify-between gap-3 shrink-0"
+            style={{ borderColor: "var(--border)" }}
+          >
             <div className="flex items-center gap-2.5">
               {request.kind === "hook" ? (
                 <Webhook className="w-4 h-4 shrink-0" style={{ color: "var(--accent)" }} aria-hidden="true" />
@@ -306,6 +310,8 @@ export function AgentActionDialog({
               <X className="w-4 h-4" aria-hidden="true" />
             </Button>
           </div>
+
+          <div className="px-6 py-4 overflow-y-auto flex-1 min-h-0 space-y-4">
 
           {errorMsg && (
             <div
@@ -340,7 +346,7 @@ export function AgentActionDialog({
                   }}
                 >
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                  <span>{integrationPreview.blocking_reason}</span>
+                  <span>{localizeAgentBackendMessage(locale, integrationPreview.blocking_reason)}</span>
                 </div>
               )}
 
@@ -378,7 +384,7 @@ export function AgentActionDialog({
                     <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
                     <span>{t("agents.sharedImpactTitle")}</span>
                   </div>
-                  <p>{integrationPreview.shared_impact.warning}</p>
+                  <p>{localizeAgentBackendMessage(locale, integrationPreview.shared_impact.warning)}</p>
                   <div className="flex flex-wrap gap-1.5">
                     {integrationPreview.shared_impact.affected_hosts.map((host) => (
                       <StatusBadge key={host} tone={host === integrationPreview.agent ? "accent" : "warn"}>
@@ -425,7 +431,7 @@ export function AgentActionDialog({
                                 : "ok"
                           }
                         >
-                          {actionLabel(file.planned_action)}
+                          {actionLabel(locale, file.planned_action)}
                         </StatusBadge>
                       </div>
 
@@ -460,7 +466,7 @@ export function AgentActionDialog({
                   style={{ borderColor: "var(--border)" }}
                 >
                   <summary className="focus-ring cursor-pointer font-medium">
-                    {t("agents.viewManagedRegion")} ({integrationPreview.managed_region_chars} chars)
+                    {t("agents.viewManagedRegion")} ({integrationPreview.managed_region_chars} {t("agents.charsUnit")})
                   </summary>
                   <pre
                     className="mt-2 text-[11px] font-mono whitespace-pre-wrap overflow-x-auto rounded p-2.5"
@@ -481,8 +487,10 @@ export function AgentActionDialog({
               >
                 <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: "var(--ok-fg)" }} aria-hidden="true" />
                 <div className="space-y-0.5">
-                  <p>{integrationPreview.enrollment_note}</p>
-                  {integrationPreview.live_verified_note && <p>{integrationPreview.live_verified_note}</p>}
+                  <p>{localizeAgentBackendMessage(locale, integrationPreview.enrollment_note)}</p>
+                  {integrationPreview.live_verified_note && (
+                    <p>{localizeAgentBackendMessage(locale, integrationPreview.live_verified_note)}</p>
+                  )}
                 </div>
               </div>
             </div>
@@ -500,7 +508,7 @@ export function AgentActionDialog({
                   }}
                 >
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                  <span>{hookPreview.blocking_reason}</span>
+                  <span>{localizeAgentBackendMessage(locale, hookPreview.blocking_reason)}</span>
                 </div>
               )}
 
@@ -511,7 +519,7 @@ export function AgentActionDialog({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-mono font-semibold">{hookPreview.hook_file ?? "Manual handoff"}</span>
                   <StatusBadge tone={hookPreview.can_apply ? "ok" : "warn"}>
-                    {actionLabel(hookPreview.planned_action)}
+                    {actionLabel(locale, hookPreview.planned_action)}
                   </StatusBadge>
                 </div>
                 {hookPreview.events.length > 0 && (
@@ -523,9 +531,13 @@ export function AgentActionDialog({
                     ))}
                   </div>
                 )}
-                <p style={{ color: "var(--text-secondary)" }}>{hookPreview.global_config_note}</p>
+                <p style={{ color: "var(--text-secondary)" }}>
+                  {localizeAgentBackendMessage(locale, hookPreview.global_config_note)}
+                </p>
                 {hookPreview.live_verified_note && (
-                  <p style={{ color: "var(--text-muted)" }}>{hookPreview.live_verified_note}</p>
+                  <p style={{ color: "var(--text-muted)" }}>
+                    {localizeAgentBackendMessage(locale, hookPreview.live_verified_note)}
+                  </p>
                 )}
               </div>
 
@@ -548,9 +560,11 @@ export function AgentActionDialog({
             </div>
           )}
 
+          </div>
+
           <div
-            className="flex items-center justify-end gap-2 pt-2 border-t"
-            style={{ borderColor: "var(--border)" }}
+            className="px-6 py-3.5 border-t flex items-center justify-end gap-2 shrink-0"
+            style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-subtle)" }}
           >
             <Button
               isDisabled={submitting}

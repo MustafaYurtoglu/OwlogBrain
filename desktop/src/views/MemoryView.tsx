@@ -5,7 +5,7 @@ import { Button, ToggleButton, ToggleButtonGroup } from "react-aria-components";
 import { BrandMark } from "../components/BrandMark";
 import { MemoryDialog } from "../components/MemoryDialog";
 import { StatusBadge } from "../components/StatusBadge";
-import { translate, type TranslationKey } from "../i18n";
+import { localizeMemoryScope, localizeMemoryType, translate, type TranslationKey } from "../i18n";
 import type {
   Locale,
   MemoryListResult,
@@ -223,7 +223,8 @@ export function MemoryView({ activeProject, locale, onDataChanged }: MemoryViewP
         >
           <Search className="w-4 h-4 shrink-0" style={{ color: "var(--text-muted)" }} aria-hidden="true" />
           <input
-            type="search"
+            type="text"
+            role="searchbox"
             aria-label={t("memory.searchPlaceholder")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -321,11 +322,11 @@ export function MemoryView({ activeProject, locale, onDataChanged }: MemoryViewP
           style={{ backgroundColor: "var(--surface-subtle)", borderColor: "var(--border)", color: "var(--text-secondary)" }}
         >
           <span>
-            {t("memory.recallHeading")}: <strong>{recallResult.records}</strong> ({recallResult.scope})
+            {t("memory.recallHeading")}: <strong>{recallResult.records}</strong> ({localizeMemoryScope(locale, recallResult.scope)})
           </span>
           {recallResult.verified_files.length > 0 && (
-            <span className="font-mono text-[11px]" style={{ color: "var(--text-muted)" }}>
-              verify_first: {recallResult.verified_files.join(", ")}
+            <span className="font-mono text-[11px] break-all" style={{ color: "var(--text-muted)" }}>
+              {t("memory.verifyFirst")}: {recallResult.verified_files.join(", ")}
             </span>
           )}
         </div>
@@ -370,7 +371,7 @@ export function MemoryView({ activeProject, locale, onDataChanged }: MemoryViewP
                       className="mt-1.5 flex items-center gap-2 text-[11px]"
                       style={{ color: "var(--text-muted)" }}
                     >
-                      <span className="capitalize">{rec.type}</span>
+                      <span>{localizeMemoryType(locale, rec.type)}</span>
                       <span>·</span>
                       <span>{rec.updated.slice(0, 10)}</span>
                       {rec.scope === "global" && (
@@ -399,8 +400,8 @@ export function MemoryView({ activeProject, locale, onDataChanged }: MemoryViewP
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1 min-w-0">
                     <h2 className="text-base font-semibold tracking-tight">{activeRecord.title}</h2>
-                    <p className="text-[11px] font-mono" style={{ color: "var(--text-muted)" }}>
-                      {activeRecord.id} · {activeRecord.type} · {activeRecord.updated}
+                    <p className="text-[11px] font-mono break-all" style={{ color: "var(--text-muted)" }}>
+                      {activeRecord.id} · {localizeMemoryType(locale, activeRecord.type)} · {activeRecord.updated}
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5 flex-wrap">
